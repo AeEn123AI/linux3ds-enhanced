@@ -1,0 +1,7 @@
+#!/bin/sh
+# Flush logs, unmount the SD card cleanly and power off.
+echo "[3ds-wifi] syncing logs and powering off..." > /dev/console
+/etc/init.d/S30wifi stop
+/etc/init.d/S40ssh stop
+/etc/init.d/S05sd stop
+exec poweroff

@@ -1,0 +1,4 @@
+/out/
+/package/
+*.o
+__pycache__/

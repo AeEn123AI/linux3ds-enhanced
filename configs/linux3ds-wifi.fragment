@@ -1,0 +1,70 @@
+# linux3ds-wifi kernel config fragment, merged on top of nintendo3ds_defconfig
+# (Peugeot205GTI/linux-3DS, forward-ported to v7.3.7).
+
+## ---------------------------------------------------------------------------
+## SAFETY: nothing persistent on the console may be writable from Linux.
+## scripts/check-safety.sh enforces every line in this block (build fails).
+## ---------------------------------------------------------------------------
+# PXI bridge to the ARM9: the only path from ARM11 to the eMMC (NAND) controller.
+# CONFIG_CTR_PXI is not set
+# /dev/mem would allow poking the PXI FIFO registers from userspace.
+# CONFIG_DEVMEM is not set
+# NVRAM SPI flash (system settings, WiFi slots): never bind an MTD driver.
+# CONFIG_MTD is not set
+# Raw I2C access to the MCU / PMIC from userspace.
+# CONFIG_I2C_CHARDEV is not set
+# Userspace device-memory mapping.
+# CONFIG_UIO is not set
+CONFIG_CTR_NAND_GUARD=y
+
+## ---------------------------------------------------------------------------
+## Boot from an initramfs loaded by firm_linux_loader; nothing mounted as root
+## from the SD card.
+## ---------------------------------------------------------------------------
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_RD_GZIP=y
+CONFIG_PANIC_TIMEOUT=0
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
+
+## ---------------------------------------------------------------------------
+## WiFi: AR6014 via ath6kl over the 3DS WiFi SDIO controller (0x10122000).
+## ---------------------------------------------------------------------------
+CONFIG_CTR_SDHC=y
+CONFIG_MMC=y
+CONFIG_MMC_BLOCK=y
+CONFIG_CFG80211=m
+CONFIG_CFG80211_WEXT=n
+# ath6kl is FullMAC: mac80211 not needed.
+# CONFIG_MAC80211 is not set
+CONFIG_ATH6KL=m
+CONFIG_ATH6KL_SDIO=m
+CONFIG_ATH6KL_DEBUG=y
+CONFIG_FW_LOADER=y
+CONFIG_PACKET=y
+CONFIG_UNIX=y
+CONFIG_INET=y
+CONFIG_IPV6=y
+CONFIG_RFKILL=m
+
+## ---------------------------------------------------------------------------
+## Debugging: verbose but targeted. MMC_DEBUG floods the log with every SD
+## request (including our own log writes), so use dynamic debug instead.
+## ---------------------------------------------------------------------------
+# CONFIG_MMC_DEBUG is not set
+CONFIG_DYNAMIC_DEBUG=y
+CONFIG_PRINTK_TIME=y
+CONFIG_LOG_BUF_SHIFT=19
+CONFIG_DEBUG_FS=y
+CONFIG_MAGIC_SYSRQ=y
+CONFIG_FTRACE=y
+CONFIG_FUNCTION_TRACER=n
+CONFIG_EVENT_TRACING=y
+CONFIG_ATH6KL_TRACING=y
+
+## SD card (FAT) for logs, firmware and config
+CONFIG_VFAT_FS=y
+CONFIG_FAT_DEFAULT_UTF8=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+CONFIG_NLS_UTF8=y

@@ -1,0 +1,5 @@
+config BR2_PACKAGE_AR6014_FWEXTRACT
+	bool "ar6014-fwextract"
+	help
+	  Builds the ath6kl AR6014 firmware container from the Nintendo
+	  3DS NWM system module dumped from the user's own console.

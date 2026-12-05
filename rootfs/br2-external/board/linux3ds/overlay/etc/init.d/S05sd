@@ -1,0 +1,48 @@
+#!/bin/sh
+# Mount the SD card (FAT, partition 1) and stream the kernel log to it.
+# Writes only below /linux/logs/ on the card.
+. /usr/lib/linux3ds/common.sh
+
+start() {
+	mkdir -p $SD
+	# the SD controller probes asynchronously; give it a few seconds
+	i=0
+	while [ ! -b /dev/mmcblk0p1 ] && [ ! -b /dev/mmcblk0 ] && [ $i -lt 50 ]; do
+		sleep 0.2; i=$((i + 1))
+	done
+	dev=/dev/mmcblk0p1; [ -b $dev ] || dev=/dev/mmcblk0
+	if ! mount -t vfat -o rw,noatime,flush,utf8 $dev $SD 2>/dev/null; then
+		echo "[3ds-wifi] could not mount the SD card - logging to RAM only" > /dev/console
+		return 0
+	fi
+	mkdir -p $SDL/logs
+	n=$(cat $SDL/logs/counter.txt 2>/dev/null | tr -dc 0-9)
+	n=$(( ${n:-0} + 1 ))
+	echo $n > $SDL/logs/counter.txt
+	dir=$SDL/logs/$(printf %03d $n)
+	mkdir -p $dir
+	echo $dir > $STATE/logdir
+	echo "$dir" > $SDL/logs/latest.txt
+	# full kernel log so far + everything that follows (non-destructive)
+	cat /dev/kmsg > $dir/kmsg.log 2>/dev/null &
+	echo $! > $STATE/kmsg.pid
+	# keep what is on the card at most ~2 s behind, in case of a hang/panic
+	( while :; do sleep 2; sync; done ) &
+	echo $! > $STATE/sync.pid
+	echo "[3ds-wifi] logging to SD:$dir" > /dev/console
+}
+
+stop() {
+	for p in sync kmsg; do
+		[ -f $STATE/$p.pid ] && kill $(cat $STATE/$p.pid) 2>/dev/null
+	done
+	sync
+	umount $SD 2>/dev/null || umount -l $SD 2>/dev/null
+	sync
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	*) echo "usage: $0 start|stop" ;;
+esac

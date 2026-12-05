@@ -1,0 +1,12 @@
+#!/bin/sh
+# Run the WiFi bring-up test in the background so the console login comes up.
+case "$1" in
+	start)
+		[ "$(. /usr/lib/linux3ds/common.sh; cfg AUTO_TEST 1)" = 1 ] || exit 0
+		setsid /usr/sbin/wifi-test < /dev/null > /dev/null 2>&1 &
+		;;
+	stop)
+		[ -f /run/linux3ds/wpa.pid ] && kill $(cat /run/linux3ds/wpa.pid) 2>/dev/null
+		;;
+esac
+exit 0

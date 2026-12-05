@@ -1,0 +1,36 @@
+#!/bin/sh
+# Dropbear SSH server, started by wifi-test once there is a network.
+# Login: key from /linux/authorized_keys and/or ROOT_PASSWORD in config.txt.
+# The host key is kept in /linux/ssh/ so it stays the same across boots.
+. /usr/lib/linux3ds/common.sh
+
+start() {
+	[ -f $STATE/dropbear.pid ] && kill -0 $(cat $STATE/dropbear.pid) 2>/dev/null && return 0
+	mkdir -p /run/dropbear /root/.ssh
+	key=/run/dropbear/ed25519_host_key
+	if [ -f $SDL/ssh/ed25519_host_key ]; then
+		cp $SDL/ssh/ed25519_host_key $key
+	else
+		dropbearkey -t ed25519 -f $key > /dev/null 2>&1
+		mkdir -p $SDL/ssh && cp $key $SDL/ssh/ed25519_host_key 2>/dev/null
+	fi
+	[ -f $SDL/authorized_keys ] &&
+		tr -d '\r' < $SDL/authorized_keys > /root/.ssh/authorized_keys
+	chmod 700 /root/.ssh; chmod 600 /root/.ssh/authorized_keys 2>/dev/null
+	pw=$(cfg ROOT_PASSWORD "")
+	[ -n "$pw" ] && echo "root:$pw" | chpasswd > /dev/null 2>&1
+	if [ ! -s /root/.ssh/authorized_keys ] && [ -z "$pw" ]; then
+		log "ssh: no authorized_keys and no ROOT_PASSWORD - nobody can log in"
+	fi
+	dropbear -r $key -P $STATE/dropbear.pid
+}
+
+stop() {
+	[ -f $STATE/dropbear.pid ] && kill $(cat $STATE/dropbear.pid) 2>/dev/null
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+esac
+exit 0

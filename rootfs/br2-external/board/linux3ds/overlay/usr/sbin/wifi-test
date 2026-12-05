@@ -1,0 +1,288 @@
+#!/bin/sh
+# linux3ds-wifi: automatic AR6014 bring-up test.
+#
+# Runs once at boot (from /etc/init.d/S30wifi) and can be re-run by hand.
+# Everything goes to $LOGDIR/wifi.log (on the SD card under /linux/logs/NNN/)
+# and a short summary to $LOGDIR/summary.txt and the top screen.
+. /usr/lib/linux3ds/common.sh
+
+FWDIR=/lib/firmware/ath6k/AR6014/hw1.0
+FW=$FWDIR/fw-ar6014.bin
+: > "$STATE/results"
+
+WIFI_DEBUG=$(cfg WIFI_DEBUG 1)
+COUNTRY=$(cfg COUNTRY "")
+REDACT=$(cfg REDACT_SCAN 1)
+SCAN_ONLY=$(cfg SCAN_ONLY 0)
+
+# ath6kl debug masks (drivers/net/wireless/ath/ath6kl/debug.h)
+#  1: BOOT BMI SDIO HIF HTC WMI WLAN_CFG RECOVERY
+#  2: everything except raw frame dumps
+#  3: everything (very large logs: every SDIO byte, every frame)
+case "$WIFI_DEBUG" in
+	0) MASK=0 ;;
+	1) MASK=0x852470 ;;
+	2) MASK=0xffbfff ;;
+	*) MASK=0xffffffff ;;
+esac
+
+sect "linux3ds-wifi test, $(date)"
+run uname -a
+run cat /proc/cmdline
+log "model: $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"
+run cat /proc/cpuinfo
+run head -3 /proc/meminfo
+log "WIFI_DEBUG=$WIFI_DEBUG mask=$MASK COUNTRY=$COUNTRY SCAN_ONLY=$SCAN_ONLY"
+result kernel "$(uname -r)"
+
+# --------------------------------------------------------------------------
+sect "debug switches"
+if [ "$WIFI_DEBUG" != 0 ]; then
+	mount -t debugfs none /sys/kernel/debug 2>/dev/null
+	# per-command tracing of the WiFi SDIO controller only
+	echo 0x10122000 > /sys/module/ctr_sdhc/parameters/debug_host 2>/dev/null &&
+		log "ctr_sdhc tracing on for 0x10122000"
+	DD=/sys/kernel/debug/dynamic_debug/control
+	if [ -w $DD ]; then
+		for f in 'file drivers/mmc/core/sdio.c +p' \
+			 'file drivers/mmc/core/sdio_irq.c +p' \
+			 'file drivers/mmc/core/sdio_bus.c +p' \
+			 'file drivers/mmc/core/sdio_io.c +p' \
+			 'file drivers/base/firmware_loader/main.c +p'; do
+			echo "$f" > $DD 2>/dev/null && log "dyndbg: $f"
+		done
+	fi
+fi
+# show kernel warnings on screen, debug only in the log
+echo 6 > /proc/sys/kernel/printk 2>/dev/null
+
+# --------------------------------------------------------------------------
+sect "SDIO bus"
+run cat /proc/interrupts
+for h in /sys/class/mmc_host/*; do
+	[ -e "$h" ] || continue
+	log "$(basename $h): $(readlink -f $h/device)"
+	[ -f /sys/kernel/debug/$(basename $h)/ios ] && run cat /sys/kernel/debug/$(basename $h)/ios
+done
+sdio=""
+i=0
+while [ $i -lt 20 ]; do	# the bus is scanned asynchronously
+	for d in /sys/bus/sdio/devices/*; do
+		[ -e "$d" ] || continue
+		v=$(cat $d/vendor); p=$(cat $d/device)
+		log "SDIO function $(basename $d): vendor=$v device=$p class=$(cat $d/class)"
+		sdio="$v:$p"
+	done
+	[ -n "$sdio" ] && break
+	sleep 0.5; i=$((i + 1))
+done
+if [ -n "$sdio" ]; then
+	result sdio "$sdio"
+	say "SDIO card found: $sdio"
+else
+	result sdio none
+	say "FAIL: no SDIO card on the WiFi bus (see wifi.log / kmsg.log)"
+fi
+
+# --------------------------------------------------------------------------
+sect "firmware"
+mkdir -p $FWDIR
+if [ -f $SDL/firmware/fw-ar6014.bin ]; then
+	cp $SDL/firmware/fw-ar6014.bin $FW
+	log "using prebuilt container $SDL/firmware/fw-ar6014.bin"
+elif [ -f $SDL/nwm.app ]; then
+	# extract into RAM only; the firmware is never written back to the card
+	run ar6014-fwextract $SDL/nwm.app $FW
+else
+	log "no $SDL/nwm.app and no $SDL/firmware/fw-ar6014.bin"
+fi
+if [ -s $FW ]; then
+	run ls -l $FW
+	log "sha256 $(sha256sum $FW | cut -d' ' -f1)"
+	result firmware ok
+else
+	result firmware missing
+	say "FAIL: no WiFi firmware - run the GodMode9 script (see HW_TEST.txt)"
+fi
+
+# --------------------------------------------------------------------------
+sect "driver"
+[ -n "$COUNTRY" ] && modprobe cfg80211 ieee80211_regdom="$COUNTRY" >> "$LOGDIR/wifi.log" 2>&1
+log "\$ modprobe ath6kl_sdio debug_mask=$MASK"
+# a wedged SDIO transfer can block modprobe forever: never wait on it blindly
+modprobe ath6kl_sdio debug_mask=$MASK >> "$LOGDIR/wifi.log" 2>&1 &
+mp=$!
+i=0
+while [ $i -lt 120 ]; do	# up to 60 s for wlan0
+	[ -e /sys/class/net/wlan0 ] && break
+	sleep 0.5; i=$((i + 1))
+done
+if kill -0 $mp 2>/dev/null; then
+	log "modprobe still running after $((i / 2)) s"
+	result modprobe hung
+else
+	wait $mp; log "modprobe exit $?"
+fi
+run lsmod
+if [ ! -e /sys/class/net/wlan0 ]; then
+	result wlan0 missing
+	say "FAIL: wlan0 did not appear (driver/firmware problem, see kmsg.log)"
+	finish=1
+else
+	result wlan0 ok
+	say "wlan0 is up: $(cat /sys/class/net/wlan0/address | cut -c1-8):xx:xx:xx"
+fi
+
+dump_debugfs() {
+	for f in /sys/kernel/debug/ieee80211/phy*/ath6kl/*; do
+		case "$(basename $f)" in
+			tgt_stats|credit_dist_stats|endpoint_stats|war_stats|roam_table|bgscan_interval)
+				run cat $f ;;
+		esac
+	done
+}
+
+if [ -z "$finish" ]; then
+	sect "wiphy"
+	run iw list
+	run iw dev
+	run iw reg get
+	run ip link set wlan0 up
+
+	sect "scan"
+	ssid_cfg=$(tr -d '\r' < $SDL/wpa_supplicant.conf 2>/dev/null | sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' | head -n1)
+	nbss=0
+	for try in 1 2 3; do
+		timeout 30 iw dev wlan0 scan > /tmp/scan.txt 2>&1
+		rc=$?
+		nbss=$(grep -c '^BSS ' /tmp/scan.txt)
+		log "scan attempt $try: exit $rc, $nbss BSS"
+		[ "$nbss" -gt 0 ] && break
+		sleep 2
+	done
+	if [ "$REDACT" = 1 ]; then
+		# keep neighbours' names and full MACs out of the logs
+		awk -v keep="$ssid_cfg" '
+			/^BSS / { split($2, m, ":"); printf "BSS %s:%s:%s:xx:xx:xx\n", m[1], m[2], m[3]; next }
+			/^\tSSID: / { s = substr($0, 8); print (s == keep && keep != "") ? $0 : "\tSSID: <redacted>"; next }
+			/^\t(freq|signal|capability|last seen)/ { print }
+			/^\t(RSN|WPA):/ { print }
+			/^\t\t \* (Group|Pairwise|Authentication)/ { print }
+		' /tmp/scan.txt >> "$LOGDIR/wifi.log"
+	else
+		cat /tmp/scan.txt >> "$LOGDIR/wifi.log"
+	fi
+	result scan "$nbss"
+	if [ "$nbss" -gt 0 ]; then
+		say "scan OK: $nbss networks visible"
+		[ -n "$ssid_cfg" ] && grep -q "SSID: $ssid_cfg\$" /tmp/scan.txt &&
+			say "your network '$ssid_cfg' is visible"
+	else
+		say "FAIL: scan found nothing"
+	fi
+	rm -f /tmp/scan.txt
+	dump_debugfs
+fi
+
+if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
+	sect "connect"
+	if [ ! -f $SDL/wpa_supplicant.conf ]; then
+		log "no $SDL/wpa_supplicant.conf - skipping association"
+		result assoc skipped
+		say "no /linux/wpa_supplicant.conf on SD, not connecting"
+		finish=1
+	fi
+fi
+
+if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
+	tr -d '\r' < $SDL/wpa_supplicant.conf > /run/wpa_supplicant.conf
+	grep -q '^ctrl_interface' /run/wpa_supplicant.conf ||
+		sed -i '1i ctrl_interface=/run/wpa_supplicant' /run/wpa_supplicant.conf
+	chmod 600 /run/wpa_supplicant.conf
+	# -dd: verbose; -K would log keys, so it is never used
+	wpa_supplicant -i wlan0 -D nl80211 -c /run/wpa_supplicant.conf -t -dd \
+		> "$LOGDIR/wpa_supplicant.log" 2>&1 &
+	echo $! > $STATE/wpa.pid
+	state=""
+	i=0
+	while [ $i -lt 90 ]; do
+		sleep 1; i=$((i + 1))
+		s=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p')
+		[ "$s" != "$state" ] && log "wpa_state=$s after ${i}s" && state=$s
+		[ "$s" = COMPLETED ] && break
+	done
+	run wpa_cli -p /run/wpa_supplicant -i wlan0 status
+	run iw dev wlan0 link
+	result assoc "${state:-none}"
+	if [ "$state" = COMPLETED ]; then
+		say "associated with the access point"
+	else
+		say "FAIL: association did not complete (state ${state:-none})"
+		finish=1
+	fi
+fi
+
+if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
+	sect "dhcp"
+	if run udhcpc -i wlan0 -n -q -t 8 -T 3; then
+		# keep a client running for lease renewals
+		udhcpc -i wlan0 -b -S -x hostname:3ds >/dev/null 2>&1
+		ip4=$(ip -4 addr show wlan0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
+		result dhcp "$ip4"
+		say "got IP address $ip4"
+	else
+		result dhcp failed
+		say "FAIL: no DHCP lease"
+		finish=1
+	fi
+	run ip addr
+	run ip route
+	run cat /etc/resolv.conf
+fi
+
+if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
+	sect "traffic"
+	gw=$(ip route | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n1)
+	if [ -n "$gw" ] && run ping -c 10 -W 2 "$gw"; then
+		result ping_gw ok
+		say "ping gateway OK"
+	else
+		result ping_gw failed
+		say "FAIL: cannot ping the gateway"
+	fi
+	if run ping -c 5 -W 3 1.1.1.1; then result ping_inet ok; else result ping_inet failed; fi
+	if run nslookup example.com; then result dns ok; else result dns failed; fi
+	if run timeout 30 wget -q -O /dev/null http://example.com/; then
+		result http ok
+		say "internet OK (DNS + HTTP)"
+	else
+		result http failed
+	fi
+	dump_debugfs
+	run cat /proc/interrupts
+	# start the SSH server now that there is a network
+	/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1
+	say "ssh root@$(sed -n 's/^dhcp=//p' $STATE/results) (port 22)"
+fi
+
+# --------------------------------------------------------------------------
+sect "summary"
+cp $STATE/results "$LOGDIR/summary.txt"
+cat $STATE/results >> "$LOGDIR/wifi.log"
+sync
+say "test finished - logs in $LOGDIR, synced. Safe to hold POWER to switch off."
+
+# keep watching the link so drops/hangs show up in the log
+if [ -e /sys/class/net/wlan0 ]; then
+	(
+		while :; do
+			sleep 60
+			{
+				echo "[$(ts)] ---- monitor"
+				iw dev wlan0 link
+				grep -i -E 'sdhc|10122000' /proc/interrupts
+			} >> "$LOGDIR/monitor.log" 2>&1
+		done
+	) &
+fi
+exit 0
