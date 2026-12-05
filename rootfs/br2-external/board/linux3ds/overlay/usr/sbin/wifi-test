@@ -123,9 +123,10 @@ fi
 # --------------------------------------------------------------------------
 sect "driver"
 [ -n "$COUNTRY" ] && modprobe cfg80211 ieee80211_regdom="$COUNTRY" >> "$LOGDIR/wifi.log" 2>&1
-log "\$ modprobe ath6kl_sdio debug_mask=$MASK"
+log "\$ modprobe ath6kl_core debug_mask=$MASK && modprobe ath6kl_sdio"
+modprobe ath6kl_core debug_mask=$MASK >> "$LOGDIR/wifi.log" 2>&1 || true
 # a wedged SDIO transfer can block modprobe forever: never wait on it blindly
-modprobe ath6kl_sdio debug_mask=$MASK >> "$LOGDIR/wifi.log" 2>&1 &
+modprobe ath6kl_sdio >> "$LOGDIR/wifi.log" 2>&1 &
 mp=$!
 # ath6kl uploads the firmware inside probe, so modprobe normally returns
 # once wlan0 exists. Wait up to 60 s for modprobe, then up to 20 s for wlan0.
@@ -164,6 +165,7 @@ dump_debugfs() {
 
 if [ -z "$finish" ]; then
 	sect "wiphy"
+	[ -n "$COUNTRY" ] && run iw reg set "$COUNTRY"
 	run iw list
 	runr iw dev
 	run iw reg get
@@ -209,6 +211,9 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 fi
 
 if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
+	# Stop any prior background client (e.g. from shell-mode 'wifi up')
+	killall udhcpc wpa_supplicant 2>/dev/null || true
+	rm -rf /run/wpa_supplicant /run/resolv.conf.d/wlan0 "$STATE/static_dns"
 	tr -d '\r' < $SDL/wpa_supplicant.conf > /run/wpa_supplicant.conf
 	grep -q '^ctrl_interface' /run/wpa_supplicant.conf ||
 		sed -i '1i ctrl_interface=/run/wpa_supplicant' /run/wpa_supplicant.conf
@@ -291,6 +296,7 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 		: > /etc/resolv.conf
 		[ -n "$p_d1" ] && [ "$p_d1" != "0.0.0.0" ] && echo "nameserver $p_d1" >> /etc/resolv.conf
 		[ -n "$p_d2" ] && [ "$p_d2" != "0.0.0.0" ] && echo "nameserver $p_d2" >> /etc/resolv.conf
+		touch "$STATE/static_dns"
 		log "applied static DNS from Horizon slot"
 	fi
 

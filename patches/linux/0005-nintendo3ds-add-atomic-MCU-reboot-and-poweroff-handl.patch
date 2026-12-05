@@ -1,0 +1,358 @@
+From aac8b0219fead1c93217a4b163d532eb2bb9d367 Mon Sep 17 00:00:00 2001
+From: linux3ds-wifi <linux3ds-wifi@localhost>
+Date: Sat, 5 Dec 2026 18:35:32 +0000
+Subject: [PATCH] nintendo3ds: add atomic MCU reboot and poweroff handlers (reg
+ 0x20)
+
+On ARM32 (arch/arm/kernel/reboot.c), both machine_restart() and
+machine_power_off() disable local IRQs and stop secondary CPUs before
+running atomic sys-off chains:
+
+- Add polling master_xfer_atomic support to ctr_i2c (used when atomic or
+  irqs_disabled()), checking ACK/NACK with proper PAUSE|LAST abort so
+  MCU I2C transfers work safely without sleeping or IRQs.
+- In 3dsmcu-regulator, register devm_register_sys_off_handler() at
+  SYS_OFF_PRIO_DEFAULT for the existing DTS reg 0x20 child nodes:
+  - off = BIT(2) (0x04, reboot_reg): SYS_OFF_MODE_RESTART (normal reboot,
+    preserving CFG9_BOOTENV so Luma3DS returns to SysNAND HOME Menu)
+  - off = BIT(0) (0x01, pwroff_reg): SYS_OFF_MODE_POWER_OFF (supersedes
+    the low-priority sleeping regulator-poweroff handler which could not
+    run under local_irq_disable() and read write-only reg 0x20)
+
+Verified MCU reg 0x20 bits against 3dbrew (I2C Registers), Luma3DS v13.4
+(arm9/source/utils.c:129, main.c:229), GodMode9 (arm9/source/common/power.c:34,43),
+and nintendo3ds.dtsi. Only MCU register 0x20 is written.
+---
+ drivers/platform/nintendo3ds/ctr_i2c.c       | 118 ++++++++++++++-----
+ drivers/platform/nintendo3ds/mcu/regulator.c |  90 +++++++++++++-
+ 2 files changed, 180 insertions(+), 28 deletions(-)
+
+diff --git a/drivers/platform/nintendo3ds/ctr_i2c.c b/drivers/platform/nintendo3ds/ctr_i2c.c
+index 225d21a350..00c920adf8 100644
+--- a/drivers/platform/nintendo3ds/ctr_i2c.c
++++ b/drivers/platform/nintendo3ds/ctr_i2c.c
+@@ -70,9 +70,22 @@ static void ctr_i2c_write_scl(struct ctr_i2c *i2c, u16 scl)
+ 	iowrite16(scl, i2c->base + 0x04);
+ }
+ 
+-static int ctr_i2c_wait_busy(struct ctr_i2c *i2c)
++static int ctr_i2c_wait_busy(struct ctr_i2c *i2c, bool atomic)
+ {
+-	long res = wait_event_interruptible_timeout(
++	long res;
++
++	if (atomic || irqs_disabled()) {
++		unsigned int tries = 10000; /* 100 ms */
++
++		while (ctr_i2c_read_cnt(i2c) & I2C_CNT_BUSY) {
++			if (!tries--)
++				return -ETIMEDOUT;
++			udelay(10);
++		}
++		return 0;
++	}
++
++	res = wait_event_interruptible_timeout(
+ 		i2c->wq, !(ctr_i2c_read_cnt(i2c) & I2C_CNT_BUSY),
+ 		CTR_I2C_TIMEOUT);
+ 
+@@ -83,103 +96,154 @@ static int ctr_i2c_wait_busy(struct ctr_i2c *i2c)
+ 	return res;
+ }
+ 
+-static int ctr_i2c_send(struct ctr_i2c *i2c, u8 byte, unsigned flags)
++static void ctr_i2c_abort(struct ctr_i2c *i2c, bool atomic)
++{
++	u8 flags = I2C_CNT_BUSY | I2C_CNT_IRQEN | I2C_CNT_PAUSE | I2C_CNT_WRITE;
++
++	if (atomic || irqs_disabled())
++		flags |= I2C_CNT_LAST;
++	ctr_i2c_write_cnt(i2c, flags);
++	if (atomic || irqs_disabled())
++		ctr_i2c_wait_busy(i2c, true);
++}
++
++static int ctr_i2c_send(struct ctr_i2c *i2c, u8 byte, unsigned flags,
++			bool atomic)
+ {
+ 	ctr_i2c_write_data(i2c, byte);
+ 	ctr_i2c_write_cnt(i2c,
+ 			  I2C_CNT_BUSY | I2C_CNT_IRQEN | I2C_CNT_WRITE | flags);
+-	return ctr_i2c_wait_busy(i2c);
++	return ctr_i2c_wait_busy(i2c, atomic);
+ }
+ 
+-static int ctr_i2c_recv(struct ctr_i2c *i2c, u8 *byte, unsigned flags)
++static int ctr_i2c_recv(struct ctr_i2c *i2c, u8 *byte, unsigned flags,
++			bool atomic)
+ {
+ 	int err;
+ 	ctr_i2c_write_cnt(i2c,
+ 			  I2C_CNT_BUSY | I2C_CNT_IRQEN | I2C_CNT_READ | flags);
+-	err = ctr_i2c_wait_busy(i2c);
++	err = ctr_i2c_wait_busy(i2c, atomic);
+ 	*byte = ctr_i2c_read_data(i2c);
+ 	return err;
+ }
+ 
+-static int ctr_i2c_select_device(struct ctr_i2c *i2c, struct i2c_msg *msg)
++static int ctr_i2c_select_device(struct ctr_i2c *i2c, struct i2c_msg *msg,
++				 bool atomic)
+ {
+-	return ctr_i2c_send(i2c, i2c_8bit_addr_from_msg(msg), I2C_CNT_START);
++	int err;
++
++	if (atomic || irqs_disabled()) {
++		err = ctr_i2c_wait_busy(i2c, true);
++		if (err)
++			return err;
++	}
++
++	err = ctr_i2c_send(i2c, i2c_8bit_addr_from_msg(msg), I2C_CNT_START,
++			   atomic);
++	if (err)
++		return err;
++
++	if ((atomic || irqs_disabled()) &&
++	    !(ctr_i2c_read_cnt(i2c) & I2C_CNT_ERRACK)) {
++		ctr_i2c_abort(i2c, true);
++		return -EAGAIN;
++	}
++
++	return 0;
+ }
+ 
+-static int ctr_i2c_msg_read(struct ctr_i2c *i2c, u8 *buf, int len, bool last)
++static int ctr_i2c_msg_read(struct ctr_i2c *i2c, u8 *buf, int len, bool last,
++			    bool atomic)
+ {
+ 	int i;
+ 	for (i = 0; i < len; i++) {
+ 		unsigned flag = (last && (i == (len - 1))) ? I2C_CNT_LAST :
+ 							     I2C_CNT_ERRACK;
+-		if (ctr_i2c_recv(i2c, &buf[i], flag))
++		if (ctr_i2c_recv(i2c, &buf[i], flag, atomic))
+ 			return i;
+ 	}
+ 	return len;
+ }
+ 
+-static int ctr_i2c_msg_write(struct ctr_i2c *i2c, u8 *buf, int len, bool last)
++static int ctr_i2c_msg_write(struct ctr_i2c *i2c, u8 *buf, int len, bool last,
++			     bool atomic)
+ {
+ 	int i;
+ 	for (i = 0; i < len; i++) {
+ 		unsigned flag = (last && (i == (len - 1))) ? I2C_CNT_LAST : 0;
+-		if (ctr_i2c_send(i2c, buf[i], flag))
++		if (ctr_i2c_send(i2c, buf[i], flag, atomic))
+ 			return i;
+ 
+ 		if (!(ctr_i2c_read_cnt(i2c) & I2C_CNT_ERRACK)) {
+-			ctr_i2c_write_cnt(i2c, I2C_CNT_BUSY | I2C_CNT_IRQEN |
+-						       I2C_CNT_PAUSE |
+-						       I2C_CNT_WRITE);
++			ctr_i2c_abort(i2c, atomic);
+ 			return i;
+ 		}
+ 	}
+ 	return len;
+ }
+ 
+-static int ctr_i2c_master_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
+-			       int num)
++static int ctr_i2c_xfer_common(struct i2c_adapter *adap, struct i2c_msg *msgs,
++			       int num, bool atomic)
+ {
+-	int i, plen;
++	int i, plen, err;
+ 	struct i2c_msg *msg;
+ 	struct ctr_i2c *i2c = container_of(adap, struct ctr_i2c, adap);
+ 
+ 	if (!num)
+ 		return 0;
+ 
++	if (irqs_disabled())
++		atomic = true;
++
+ 	for (i = 0; i < num; i++) {
+ 		msg = &msgs[i];
+ 
+-		if (!(msg->flags & I2C_M_NOSTART))
+-			ctr_i2c_select_device(i2c, msg);
++		if (!(msg->flags & I2C_M_NOSTART)) {
++			err = ctr_i2c_select_device(i2c, msg, atomic);
++			if (err && atomic)
++				return err;
++		}
+ 
+ 		if (msg->len != 0) {
+ 			bool last = i == (num - 1);
+ 			if (msg->flags & I2C_M_RD) {
+ 				plen = ctr_i2c_msg_read(i2c, msg->buf, msg->len,
+-							last);
++							last, atomic);
+ 			} else {
+ 				plen = ctr_i2c_msg_write(i2c, msg->buf,
+-							 msg->len, last);
++							 msg->len, last,
++							 atomic);
+ 			}
+ 
+ 			if (plen != msg->len)
+-				break;
++				return atomic ? -EAGAIN : i;
+ 		}
+-
+-		msg++;
+ 	}
+ 
+ 	return i;
+ }
+ 
++static int ctr_i2c_master_xfer(struct i2c_adapter *adap, struct i2c_msg *msgs,
++			       int num)
++{
++	return ctr_i2c_xfer_common(adap, msgs, num, false);
++}
++
++static int ctr_i2c_master_xfer_atomic(struct i2c_adapter *adap,
++				      struct i2c_msg *msgs, int num)
++{
++	return ctr_i2c_xfer_common(adap, msgs, num, true);
++}
++
+ static u32 ctr_i2c_functionality(struct i2c_adapter *adap)
+ {
+ 	return I2C_FUNC_I2C | I2C_FUNC_NOSTART;
+ }
+ 
+ static const struct i2c_algorithm ctr_i2c_algo = {
+-	.master_xfer	= ctr_i2c_master_xfer,
+-	.functionality	= ctr_i2c_functionality,
++	.master_xfer		= ctr_i2c_master_xfer,
++	.master_xfer_atomic	= ctr_i2c_master_xfer_atomic,
++	.functionality		= ctr_i2c_functionality,
+ };
+ 
+ static irqreturn_t ctr_i2c_irq(int irq, void *data)
+diff --git a/drivers/platform/nintendo3ds/mcu/regulator.c b/drivers/platform/nintendo3ds/mcu/regulator.c
+index 50216954b7..a42fc84b95 100644
+--- a/drivers/platform/nintendo3ds/mcu/regulator.c
++++ b/drivers/platform/nintendo3ds/mcu/regulator.c
+@@ -10,8 +10,11 @@
+ #define pr_fmt(fmt) DRIVER_NAME ": " fmt
+ 
+ #include <linux/of.h>
++#include <linux/i2c.h>
++#include <linux/delay.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
++#include <linux/reboot.h>
+ #include <linux/regmap.h>
+ #include <linux/property.h>
+ #include <linux/mod_devicetable.h>
+@@ -22,6 +25,53 @@
+ 
+ #define REGULATOR_DEFAULT_DELAY	150000 // 150ms
+ 
++/*
++ * MCU register 0x20 (write-only system power control, 3dbrew / Luma3DS / GM9):
++ *   BIT(0) (0x01): power off
++ *   BIT(2) (0x04): normal reboot (preserves CFG9_BOOTENV so Luma returns to HOME)
++ */
++#define CTR_MCU_REG_POWER	0x20
++#define CTR_MCU_POWER_OFF	BIT(0)
++#define CTR_MCU_POWER_REBOOT	BIT(2)
++
++struct ctr_mcu_sys_off_data {
++	struct i2c_client *client;
++	u8 val;
++	const char *name;
++};
++
++static int ctr_mcu_sys_off(struct sys_off_data *data)
++{
++	struct ctr_mcu_sys_off_data *off = data->cb_data;
++	struct i2c_adapter *adap = off->client->adapter;
++	u8 buf[2] = { CTR_MCU_REG_POWER, off->val };
++	struct i2c_msg msg = {
++		.addr = off->client->addr,
++		.flags = 0,
++		.len = sizeof(buf),
++		.buf = buf,
++	};
++	int attempt, ret = -EAGAIN;
++
++	for (attempt = 0; attempt < 8; attempt++) {
++		if (i2c_trylock_bus(adap, I2C_LOCK_SEGMENT)) {
++			ret = __i2c_transfer(adap, &msg, 1);
++			i2c_unlock_bus(adap, I2C_LOCK_SEGMENT);
++		} else {
++			ret = -EAGAIN;
++		}
++		if (ret == 1) {
++			mdelay(1000);
++			return NOTIFY_DONE;
++		}
++		mdelay(5);
++	}
++
++	pr_err("MCU %s write (reg 0x%02x val 0x%02x) failed: %d\n",
++	       off->name, CTR_MCU_REG_POWER, off->val, ret);
++	return NOTIFY_DONE;
++}
++
+ static struct regulator_ops ctr_regulator_ops = {
+ 	.enable = regulator_enable_regmap,
+ 	.disable = regulator_disable_regmap,
+@@ -75,7 +125,45 @@ static int ctr_regulator_probe(struct platform_device *pdev)
+ 	rcfg.of_node = dev->of_node;
+ 	rcfg.regmap = map;
+ 
+-	return PTR_ERR_OR_ZERO(devm_regulator_register(dev, rdesc, &rcfg));
++	{
++		struct regulator_dev *rdev =
++			devm_regulator_register(dev, rdesc, &rcfg);
++		if (IS_ERR(rdev))
++			return PTR_ERR(rdev);
++	}
++
++	if (base == CTR_MCU_REG_POWER &&
++	    (off == CTR_MCU_POWER_OFF || off == CTR_MCU_POWER_REBOOT)) {
++		struct i2c_client *client = i2c_verify_client(dev->parent);
++
++		if (client) {
++			struct ctr_mcu_sys_off_data *sdata;
++			enum sys_off_mode mode = (off == CTR_MCU_POWER_REBOOT) ?
++						 SYS_OFF_MODE_RESTART :
++						 SYS_OFF_MODE_POWER_OFF;
++			int ret;
++
++			sdata = devm_kzalloc(dev, sizeof(*sdata), GFP_KERNEL);
++			if (!sdata)
++				return -ENOMEM;
++			sdata->client = client;
++			sdata->val = (u8)off;
++			sdata->name = (off == CTR_MCU_POWER_REBOOT) ?
++				      "reboot" : "poweroff";
++
++			ret = devm_register_sys_off_handler(dev, mode,
++							    SYS_OFF_PRIO_DEFAULT,
++							    ctr_mcu_sys_off,
++							    sdata);
++			if (ret)
++				return ret;
++
++			dev_info(dev, "registered atomic MCU %s handler (reg 0x%02x val 0x%02x)\n",
++				 sdata->name, CTR_MCU_REG_POWER, sdata->val);
++		}
++	}
++
++	return 0;
+ }
+ 
+ static void ctr_regulator_remove(struct platform_device *pdev)
+-- 
+2.39.5
+

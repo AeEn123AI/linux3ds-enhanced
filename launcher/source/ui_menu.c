@@ -74,7 +74,7 @@ static int tab_item_count(L3dsMenuTab tab)
 {
 	switch (tab) {
 	case L3DS_TAB_WIFI:  return 7;
-	case L3DS_TAB_BOOT:  return 8;
+	case L3DS_TAB_BOOT:  return 9;
 	case L3DS_TAB_SSH:   return 6;
 	case L3DS_TAB_TOOLS: return 7;
 	default:             return 0;
@@ -131,39 +131,44 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 		case 0:
 			snprintf(label, lcap, "Boot Mode");
 			snprintf(val, vcap, "%s",
-				 s->boot_mode == L3DS_BOOT_AUTO_WIFI ? "Auto WiFi test" : "Shell only");
+				 s->boot_mode == L3DS_BOOT_AUTO_WIFI ? "Auto WiFi test" : "Shell");
 			*val_col = COL_EMERALD_LT;
 			break;
 		case 1:
+			snprintf(label, lcap, "Shell Auto-WiFi");
+			snprintf(val, vcap, "%s", s->shell_wifi ? "ON (bg)" : "OFF");
+			*val_col = s->shell_wifi ? COL_EMERALD_LT : COL_TEXT_MUTED;
+			break;
+		case 2:
 			snprintf(label, lcap, "Kernel Log Level");
 			snprintf(val, vcap, "%d / 7", s->log_level);
 			break;
-		case 2:
+		case 3:
 			snprintf(label, lcap, "WiFi Debug Logs");
 			{
 				static const char *const dn[4] = { "0 Off", "1 Normal", "2 Verbose", "3 All" };
 				snprintf(val, vcap, "%s", dn[s->wifi_debug & 3]);
 			}
 			break;
-		case 3:
+		case 4:
 			snprintf(label, lcap, "Redact Other SSIDs");
 			snprintf(val, vcap, "%s", s->redact_scan ? "ON" : "OFF");
 			*val_col = s->redact_scan ? COL_EMERALD_LT : COL_AMBER;
 			break;
-		case 4:
+		case 5:
 			snprintf(label, lcap, "Extra Cmdline");
 			snprintf(val, vcap, "%.60s", s->cmdline_extra[0] ? s->cmdline_extra : "(none)");
 			if (!s->cmdline_extra[0]) *val_col = COL_TEXT_MUTED;
 			break;
-		case 5:
+		case 6:
 			snprintf(label, lcap, "Console Font");
 			snprintf(val, vcap, "%s", l3ds_font_label(s->console_font));
 			break;
-		case 6:
+		case 7:
 			snprintf(label, lcap, "Bottom Screen");
 			snprintf(val, vcap, "%s", l3ds_bottom_label(s->bottom_mode));
 			break;
-		case 7:
+		case 8:
 			snprintf(label, lcap, "LCD Brightness");
 			if (s->brightness == 0)
 				snprintf(val, vcap, "Keep Horizon");
@@ -400,8 +405,10 @@ static void draw_top_boot_panel(const L3dsAppState *app, L3dsSurface *top)
 	ui_draw_hline(top, 20, 86, 360, COL_BORDER);
 
 	char line[96];
-	snprintf(line, sizeof(line), "Mode: %-16s  Log level: %d   WiFi debug: %d",
-		 s->boot_mode == L3DS_BOOT_AUTO_WIFI ? "Auto WiFi test" : "Shell only",
+	snprintf(line, sizeof(line), "Mode: %-16s  Log: %d   WiFi dbg: %d",
+		 s->boot_mode == L3DS_BOOT_AUTO_WIFI
+			 ? "Auto WiFi test"
+			 : (s->shell_wifi ? "Shell (bg WiFi)" : "Shell (no WiFi)"),
 		 s->log_level, s->wifi_debug);
 	ui_draw_text(top, 22, 94, L3DS_FONT_SM, COL_TEXT_SUB, line);
 
@@ -1206,33 +1213,37 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			settings_dirty = true;
 			break;
 		case 1:
-			s->log_level = (s->log_level + 8 + dir) % 8;
+			s->shell_wifi = !s->shell_wifi;
 			settings_dirty = true;
 			break;
 		case 2:
-			s->wifi_debug = (s->wifi_debug + 4 + dir) % 4;
+			s->log_level = (s->log_level + 8 + dir) % 8;
 			settings_dirty = true;
 			break;
 		case 3:
-			s->redact_scan = !s->redact_scan;
+			s->wifi_debug = (s->wifi_debug + 4 + dir) % 4;
 			settings_dirty = true;
 			break;
 		case 4:
+			s->redact_scan = !s->redact_scan;
+			settings_dirty = true;
+			break;
+		case 5:
 			if (prompt_swkbd("Extra Linux kernel cmdline", s->cmdline_extra,
 					 false, s->cmdline_extra, sizeof(s->cmdline_extra))) {
 				settings_dirty = true;
 				set_toast(app, COL_EMERALD_LT, "Extra cmdline saved.");
 			}
 			break;
-		case 5:
+		case 6:
 			s->console_font = (L3dsConsoleFont)(((int)s->console_font + L3DS_FONT_COUNT + dir) % L3DS_FONT_COUNT);
 			settings_dirty = true;
 			break;
-		case 6:
+		case 7:
 			s->bottom_mode = (L3dsBottomMode)(((int)s->bottom_mode + L3DS_BOTTOM_COUNT + dir) % L3DS_BOTTOM_COUNT);
 			settings_dirty = true;
 			break;
-		case 7:
+		case 8:
 			s->brightness = (s->brightness + 6 + dir) % 6;
 			settings_dirty = true;
 			break;
@@ -1473,10 +1484,11 @@ static bool try_boot_linux(L3dsAppState *app)
 	present();
 
 	l3ds_launcher_log(app->linux_dir,
-			  "launch: model=%s luma=%s boot_mode=%s loglevel=%d ssh=%d",
+			  "launch: model=%s luma=%s boot_mode=%s shell_wifi=%d loglevel=%d ssh=%d",
 			  app->model_name,
 			  app->luma.matched_tag ? app->luma.matched_tag : "?",
 			  app->settings.boot_mode == L3DS_BOOT_AUTO_WIFI ? "wifi-test" : "shell",
+			  app->settings.shell_wifi ? 1 : 0,
 			  app->settings.log_level,
 			  app->settings.ssh_enable ? 1 : 0);
 

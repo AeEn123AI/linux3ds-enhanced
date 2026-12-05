@@ -24,6 +24,7 @@ void l3ds_settings_defaults(L3dsSettings *s)
 	s->apply_static_ip = true;
 	s->apply_proxy = true;
 	s->boot_mode = L3DS_BOOT_AUTO_WIFI;
+	s->shell_wifi = true;
 	s->log_level = 6;
 	s->wifi_debug = 1;
 	s->redact_scan = true;
@@ -108,6 +109,8 @@ static void parse_kv_file(const char *path, bool is_config_txt, L3dsSettings *s)
 		} else if (strcasecmp(k, "AUTO_TEST") == 0) {
 			s->boot_mode = (atoi(v) == 0) ? L3DS_BOOT_SHELL_ONLY
 						      : L3DS_BOOT_AUTO_WIFI;
+		} else if (strcasecmp(k, "shell_wifi") == 0) {
+			s->shell_wifi = (atoi(v) != 0);
 		} else if (strcasecmp(k, "log_level") == 0) {
 			int iv = atoi(v);
 			if (iv >= 0 && iv <= 7)
@@ -183,6 +186,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		"\n"
 		"[boot]\n"
 		"boot_mode=%s\n"
+		"shell_wifi=%d\n"
 		"log_level=%d\n"
 		"wifi_debug=%d\n"
 		"redact_scan=%d\n"
@@ -206,6 +210,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		s->apply_static_ip ? 1 : 0,
 		s->apply_proxy ? 1 : 0,
 		s->boot_mode == L3DS_BOOT_SHELL_ONLY ? "shell" : "wifi-test",
+		s->shell_wifi ? 1 : 0,
 		s->log_level,
 		s->wifi_debug,
 		s->redact_scan ? 1 : 0,
@@ -247,6 +252,9 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"# Run the WiFi test automatically at boot (1) or boot straight to shell (0)\n"
 		"AUTO_TEST=%d\n"
 		"\n"
+		"# When AUTO_TEST=0 (shell mode), connect WiFi quietly in the background (1/0)\n"
+		"SHELL_WIFI=%d\n"
+		"\n"
 		"# Driver debug output in the logs: 0 off, 1 normal, 2 more, 3 everything\n"
 		"WIFI_DEBUG=%d\n"
 		"\n"
@@ -275,6 +283,7 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"# Optional password for ssh root@<ip> (do not use '#')\n"
 		"ROOT_PASSWORD=%s\n",
 		s->boot_mode == L3DS_BOOT_AUTO_WIFI ? 1 : 0,
+		s->shell_wifi ? 1 : 0,
 		s->wifi_debug,
 		s->log_level,
 		s->scan_only ? 1 : 0,

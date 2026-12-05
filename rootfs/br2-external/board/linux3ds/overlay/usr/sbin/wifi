@@ -1,0 +1,312 @@
+#!/bin/sh
+# linux3ds-wifi: simple WiFi helper (wifi up | down | status | restart).
+#
+# Reuses /mnt/sd/linux/wpa_supplicant.conf, net_profiles.conf, and config.txt.
+# Never logs or prints WiFi/proxy passwords.
+. /usr/lib/linux3ds/common.sh
+
+FWDIR=/lib/firmware/ath6k/AR6014/hw1.0
+FW=$FWDIR/fw-ar6014.bin
+LOCKDIR="$STATE/wifi.lock"
+QUIET=0
+
+msg() {
+	log "wifi: $*"
+	[ "$QUIET" = 1 ] || echo "$*"
+}
+
+acquire_lock() {
+	if mkdir "$LOCKDIR" 2>/dev/null; then
+		echo $$ > "$LOCKDIR/pid"
+		trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
+		return 0
+	fi
+	old=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc 0-9)
+	if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+		msg "wifi: another wifi operation is already running (pid $old)"
+		return 1
+	fi
+	rm -rf "$LOCKDIR"
+	if mkdir "$LOCKDIR" 2>/dev/null; then
+		echo $$ > "$LOCKDIR/pid"
+		trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
+		return 0
+	fi
+	return 1
+}
+
+mask_to_prefix() {
+	awk -v m="$1" 'BEGIN{
+		n=split(m,o,"."); p=0;
+		for(i=1;i<=n;i++){ v=o[i]+0; for(b=7;b>=0;b--){ if(int(v/(2^b))%2) p++; } }
+		print (p>0 && p<=32)?p:24;
+	}'
+}
+
+rebuild_resolv_clean() {
+	rm -f /run/resolv.conf.d/wlan0 "$STATE/static_dns"
+	tmp=$(mktemp) || return 0
+	for f in /run/resolv.conf.d/*; do
+		[ -f "$f" ] && cat "$f" >> "$tmp"
+	done
+	cat "$tmp" > /etc/resolv.conf 2>/dev/null || true
+	rm -f "$tmp"
+}
+
+stop_clients() {
+	killall udhcpc wpa_supplicant 2>/dev/null || true
+	i=0
+	while [ $i -lt 20 ] && (pidof wpa_supplicant >/dev/null 2>&1 || pidof udhcpc >/dev/null 2>&1); do
+		sleep 0.1
+		i=$((i + 1))
+	done
+	rm -rf /run/wpa_supplicant /run/wpa_supplicant.conf "$STATE/proxy.env"
+	rebuild_resolv_clean
+}
+
+release_lock() {
+	rm -rf "$LOCKDIR"
+	trap - EXIT INT TERM
+}
+
+do_down() {
+	acquire_lock || exit 1
+	stop_clients
+	if [ -e /sys/class/net/wlan0 ]; then
+		ip addr flush dev wlan0 2>/dev/null || true
+		ip link set wlan0 down 2>/dev/null || true
+		msg "wlan0: down"
+	else
+		msg "wlan0: not present (stopped any clients)"
+	fi
+	release_lock
+}
+
+do_up() {
+	acquire_lock || exit 1
+	COUNTRY=$(cfg COUNTRY "")
+	REDACT=$(cfg REDACT_SCAN 1)
+	APPLY_STATIC_IP=$(cfg APPLY_STATIC_IP 1)
+	APPLY_PROXY=$(cfg APPLY_PROXY 1)
+	SSH_ENABLE=$(cfg SSH_ENABLE 1)
+
+	if [ ! -f "$SDL/wpa_supplicant.conf" ]; then
+		msg "wifi: no $SDL/wpa_supplicant.conf on SD"
+		return 1
+	fi
+
+	# Already connected with an IPv4 address? Keep it.
+	if [ -e /sys/class/net/wlan0 ]; then
+		st=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p')
+		ip4=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
+		if [ "$st" = "COMPLETED" ] && [ -n "$ip4" ]; then
+			ssid=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' | head -n1)
+			msg "wlan0: already connected to ${ssid:-?} ($ip4)"
+			return 0
+		fi
+	fi
+
+	# Extract firmware into RAM only if not already extracted.
+	if [ ! -s "$FW" ]; then
+		mkdir -p "$FWDIR"
+		if [ -f "$SDL/firmware/fw-ar6014.bin" ]; then
+			cp "$SDL/firmware/fw-ar6014.bin" "$FW"
+		elif [ -f "$SDL/nwm.app" ]; then
+			ar6014-fwextract "$SDL/nwm.app" "$FW" >> "$LOGDIR/wifi.log" 2>&1 || true
+		fi
+	fi
+
+	# Load driver quietly (no SDIO/dyndbg flooding) if wlan0 does not exist yet.
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		if [ ! -s "$FW" ]; then
+			msg "wifi: missing firmware ($SDL/nwm.app)"
+			return 1
+		fi
+		# Wait briefly for asynchronous SDIO bus scan at early boot.
+		i=0
+		while [ $i -lt 16 ]; do
+			found=0
+			for d in /sys/bus/sdio/devices/*; do
+				[ -e "$d" ] && found=1 && break
+			done
+			[ "$found" = 1 ] && break
+			sleep 0.5
+			i=$((i + 1))
+		done
+		[ -n "$COUNTRY" ] && modprobe cfg80211 ieee80211_regdom="$COUNTRY" >> "$LOGDIR/wifi.log" 2>&1 || true
+		modprobe ath6kl_core debug_mask=0 >> "$LOGDIR/wifi.log" 2>&1 || true
+		modprobe ath6kl_sdio >> "$LOGDIR/wifi.log" 2>&1 &
+		mp=$!
+		i=0
+		while [ $i -lt 60 ] && kill -0 "$mp" 2>/dev/null; do
+			sleep 0.5
+			i=$((i + 1))
+		done
+		if kill -0 "$mp" 2>/dev/null; then
+			msg "wifi: modprobe ath6kl_sdio timed out"
+			return 1
+		fi
+		wait "$mp" 2>/dev/null || true
+		i=0
+		while [ $i -lt 20 ] && [ ! -e /sys/class/net/wlan0 ]; do
+			sleep 0.5
+			i=$((i + 1))
+		done
+	fi
+
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		msg "wifi: wlan0 did not appear"
+		return 1
+	fi
+
+	[ -n "$COUNTRY" ] && iw reg set "$COUNTRY" >> "$LOGDIR/wifi.log" 2>&1 || true
+	ip link set wlan0 up >> "$LOGDIR/wifi.log" 2>&1 || true
+
+	stop_clients
+	tr -d '\r' < "$SDL/wpa_supplicant.conf" > /run/wpa_supplicant.conf
+	grep -q '^ctrl_interface' /run/wpa_supplicant.conf ||
+		sed -i '1i ctrl_interface=/run/wpa_supplicant' /run/wpa_supplicant.conf
+	chmod 600 /run/wpa_supplicant.conf
+
+	ssids_all=$(sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' /run/wpa_supplicant.conf | tr '\n' '\034')
+	# Never pass -K; always redact output before writing to SD.
+	if [ "$REDACT" = 1 ]; then
+		wpa_supplicant -i wlan0 -D nl80211 -c /run/wpa_supplicant.conf -t 2>&1 |
+			/usr/lib/linux3ds/redact "$ssids_all" 0 >> "$LOGDIR/wpa_supplicant.log" &
+	else
+		wpa_supplicant -i wlan0 -D nl80211 -c /run/wpa_supplicant.conf -t 2>&1 |
+			/usr/lib/linux3ds/redact "" 1 >> "$LOGDIR/wpa_supplicant.log" &
+	fi
+
+	state=""
+	i=0
+	while [ $i -lt 45 ]; do
+		sleep 1
+		i=$((i + 1))
+		s=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^wpa_state=//p')
+		[ "$s" != "$state" ] && log "wifi: wpa_state=$s after ${i}s" && state="$s"
+		[ "$s" = "COMPLETED" ] && break
+	done
+	if [ "$state" != "COMPLETED" ]; then
+		msg "wifi: association failed (state=${state:-none})"
+		return 1
+	fi
+
+	conn_ssid=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' | head -n1)
+	prof=""
+	if [ -n "$conn_ssid" ] && [ -f "$SDL/net_profiles.conf" ]; then
+		prof=$(tr -d '\r' < "$SDL/net_profiles.conf" | awk -F'|' -v s="$conn_ssid" '!/^#/ && $1 == s {print; exit}')
+	fi
+	p_dhcp=1; p_ip=""; p_mask=""; p_gw=""; p_autodns=1; p_d1=""; p_d2=""; p_mtu=""; p_proxy=""
+	if [ -n "$prof" ]; then
+		OLDIFS=$IFS; IFS='|'
+		set -- $prof
+		IFS=$OLDIFS
+		p_dhcp=${2:-1}; p_ip=$3; p_mask=$4; p_gw=$5
+		p_autodns=${6:-1}; p_d1=$7; p_d2=$8; p_mtu=$9; p_proxy=${10}
+		if [ -n "$p_mtu" ] && [ "$p_mtu" -ge 576 ] 2>/dev/null && [ "$p_mtu" -le 1500 ] 2>/dev/null; then
+			ip link set dev wlan0 mtu "$p_mtu" >> "$LOGDIR/wifi.log" 2>&1 || true
+		fi
+	fi
+
+	rm -f "$STATE/static_dns"
+	if [ "$APPLY_STATIC_IP" = 1 ] && [ "$p_autodns" = 0 ]; then
+		: > /etc/resolv.conf
+		[ -n "$p_d1" ] && [ "$p_d1" != "0.0.0.0" ] && echo "nameserver $p_d1" >> /etc/resolv.conf
+		[ -n "$p_d2" ] && [ "$p_d2" != "0.0.0.0" ] && echo "nameserver $p_d2" >> /etc/resolv.conf
+		touch "$STATE/static_dns"
+	fi
+
+	if [ "$APPLY_STATIC_IP" = 1 ] && [ "$p_dhcp" = 0 ] && [ -n "$p_ip" ] && [ "$p_ip" != "0.0.0.0" ]; then
+		pfx=$(mask_to_prefix "${p_mask:-255.255.255.0}")
+		ip addr flush dev wlan0 2>/dev/null || true
+		if ! ip addr add "$p_ip/$pfx" dev wlan0 >> "$LOGDIR/wifi.log" 2>&1; then
+			msg "wifi: failed to set static IP $p_ip/$pfx"
+			return 1
+		fi
+		[ -n "$p_gw" ] && [ "$p_gw" != "0.0.0.0" ] &&
+			ip route replace default via "$p_gw" dev wlan0 >> "$LOGDIR/wifi.log" 2>&1 || true
+		ip4="$p_ip"
+	elif udhcpc -i wlan0 -n -q -t 8 -T 3 -x hostname:3ds >> "$LOGDIR/wifi.log" 2>&1; then
+		udhcpc -i wlan0 -b -S -x hostname:3ds >/dev/null 2>&1
+		ip4=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
+	else
+		msg "wifi: associated to ${conn_ssid:-?}, but DHCP failed"
+		return 1
+	fi
+
+	rm -f "$STATE/proxy.env"
+	if [ "$APPLY_PROXY" = 1 ] && [ -n "$p_proxy" ]; then
+		(umask 077; printf "export http_proxy='%s'\nexport https_proxy='%s'\n" \
+			"$(printf '%s' "$p_proxy" | sed "s/'/'\\\\''/g")" \
+			"$(printf '%s' "$p_proxy" | sed "s/'/'\\\\''/g")" > "$STATE/proxy.env")
+		log "wifi: proxy $(printf '%s' "$p_proxy" | /usr/lib/linux3ds/redact '')"
+	fi
+	p_proxy=""
+
+	if [ "$SSH_ENABLE" = 1 ]; then
+		/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
+	fi
+
+	dns_list=$(sed -n 's/^[[:space:]]*nameserver[[:space:]]\+//p' /etc/resolv.conf 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+	msg "wlan0: connected to ${conn_ssid:-?}, ip ${ip4:-none}, dns ${dns_list:-none}"
+	release_lock
+	return 0
+}
+
+do_status() {
+	if [ ! -e /sys/class/net/wlan0 ]; then
+		echo "interface: wlan0 missing (run 'wifi up' to load driver & connect)"
+		return 1
+	fi
+	oper=$(cat /sys/class/net/wlan0/operstate 2>/dev/null || echo unknown)
+	mac=$(cat /sys/class/net/wlan0/address 2>/dev/null || echo unknown)
+	mtu=$(cat /sys/class/net/wlan0/mtu 2>/dev/null || echo ?)
+	echo "interface: wlan0 ($oper, mac $mac, mtu $mtu)"
+
+	ws=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null || true)
+	if [ -n "$ws" ]; then
+		st=$(printf '%s\n' "$ws" | sed -n 's/^wpa_state=//p' | head -n1)
+		ssid=$(printf '%s\n' "$ws" | sed -n 's/^ssid=//p' | head -n1)
+		freq=$(printf '%s\n' "$ws" | sed -n 's/^freq=//p' | head -n1)
+		km=$(printf '%s\n' "$ws" | sed -n 's/^key_mgmt=//p' | head -n1)
+		echo "wpa:       ${st:-unknown}${ssid:+  ssid=\"$ssid\"}${freq:+  ${freq}MHz}${km:+  $km}"
+	else
+		echo "wpa:       stopped"
+	fi
+
+	ip4=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9./]*\).*/\1/p' | head -n1)
+	gw=$(ip route 2>/dev/null | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n1)
+	dns=$(sed -n 's/^[[:space:]]*nameserver[[:space:]]\+//p' /etc/resolv.conf 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
+	echo "ipv4:      ${ip4:-none}${gw:+  gw $gw}"
+	echo "dns:       ${dns:-none}"
+
+	if [ -f "$STATE/dropbear.pid" ] && kill -0 "$(cat "$STATE/dropbear.pid" 2>/dev/null)" 2>/dev/null; then
+		echo "ssh:       running (port 22)"
+	else
+		echo "ssh:       stopped"
+	fi
+	[ -f "$LOCKDIR/pid" ] && kill -0 "$(cat "$LOCKDIR/pid" 2>/dev/null)" 2>/dev/null &&
+		echo "note:      wifi operation in progress (pid $(cat "$LOCKDIR/pid"))"
+	return 0
+}
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-q|--quiet) QUIET=1 ;;
+	esac
+	shift
+done
+
+case "$cmd" in
+	up|start)    do_up ;;
+	down|stop)   do_down ;;
+	restart)     do_down; do_up ;;
+	status)      do_status ;;
+	*)
+		echo "usage: wifi {up|down|restart|status} [--quiet]" >&2
+		exit 2
+		;;
+esac

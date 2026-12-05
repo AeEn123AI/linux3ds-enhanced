@@ -40,6 +40,7 @@ typedef struct {
 
 	/* Boot & Kernel */
 	L3dsBootMode boot_mode;
+	bool shell_wifi;           /* SHELL_WIFI=1: quiet bg WiFi in shell mode */
 	int log_level;             /* 0..7, default 6 */
 	int wifi_debug;            /* 0..3, default 1 */
 	bool redact_scan;          /* default true */

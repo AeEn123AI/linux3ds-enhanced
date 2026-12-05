@@ -1,12 +1,20 @@
 #!/bin/sh
-# Run the WiFi bring-up test in the background so the console login comes up.
+# Boot-time WiFi bring-up (runs in background so console login comes up fast):
+#   AUTO_TEST=1                -> full verbose /usr/sbin/wifi-test
+#   AUTO_TEST=0, SHELL_WIFI=1  -> quiet background connection via /usr/sbin/wifi up
+#   AUTO_TEST=0, SHELL_WIFI=0  -> leave WiFi off (use 'wifi up' manually)
 case "$1" in
 	start)
-		[ "$(. /usr/lib/linux3ds/common.sh; cfg AUTO_TEST 1)" = 1 ] || exit 0
-		setsid /usr/sbin/wifi-test < /dev/null > /dev/null 2>&1 &
+		auto=$(. /usr/lib/linux3ds/common.sh; cfg AUTO_TEST 1)
+		if [ "$auto" = 1 ]; then
+			setsid /usr/sbin/wifi-test < /dev/null > /dev/null 2>&1 &
+		elif [ "$(. /usr/lib/linux3ds/common.sh; cfg SHELL_WIFI 1)" = 1 ]; then
+			setsid /usr/sbin/wifi up --quiet < /dev/null > /dev/null 2>&1 &
+		fi
 		;;
 	stop)
-		killall wpa_supplicant udhcpc 2>/dev/null
+		killall wpa_supplicant udhcpc 2>/dev/null || true
+		rm -rf /run/linux3ds/wifi.lock
 		;;
 esac
 exit 0

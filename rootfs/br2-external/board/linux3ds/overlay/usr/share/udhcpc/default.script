@@ -1,0 +1,116 @@
+#!/bin/sh
+# BusyBox udhcpc event script for linux3ds-wifi.
+#
+# Unlike Buildroot's default script, this does NOT append inline "# $interface"
+# comments to nameserver/search lines in /etc/resolv.conf, because BusyBox's
+# nslookup treats the trailing comment as part of the server IP address
+# ("nslookup: bad address '192.168.1.1 # wlan0'"). Instead, per-interface
+# entries are tracked under /run/resolv.conf.d/ and merged cleanly.
+
+[ -z "$1" ] && echo "Error: should be called from udhcpc" && exit 1
+
+ACTION="$1"
+RESOLV_CONF="/etc/resolv.conf"
+RESOLV_DIR="/run/resolv.conf.d"
+STATIC_DNS_FLAG="/run/linux3ds/static_dns"
+[ -e "$RESOLV_CONF" ] || touch "$RESOLV_CONF"
+mkdir -p "$RESOLV_DIR"
+
+[ -n "$broadcast" ] && BROADCAST="broadcast $broadcast"
+[ -n "$subnet" ] && NETMASK="netmask $subnet"
+[ -n "$ipv6" ] && ip="$ipv6/128"
+
+if [ -z "${IF_WAIT_DELAY}" ]; then
+	IF_WAIT_DELAY=10
+fi
+
+wait_for_ipv6_default_route() {
+	printf "Waiting for IPv6 default route to appear"
+	while [ "$IF_WAIT_DELAY" -gt 0 ]; do
+		if ip -6 route list | grep -q default; then
+			printf "\n"
+			return
+		fi
+		sleep 1
+		printf "."
+		: $((IF_WAIT_DELAY -= 1))
+	done
+	printf " timeout!\n"
+}
+
+rebuild_resolv_conf() {
+	# Preserve static DNS configured from a Horizon WiFi slot.
+	[ -f "$STATIC_DNS_FLAG" ] && return 0
+	TMPFILE=$(mktemp) || return 1
+	for f in "$RESOLV_DIR"/*; do
+		[ -f "$f" ] || continue
+		cat "$f" >> "$TMPFILE"
+	done
+	# Preserve symlink target if /etc/resolv.conf points into /tmp or /run.
+	cat "$TMPFILE" > "$RESOLV_CONF"
+	rm -f "$TMPFILE"
+}
+
+case "$ACTION" in
+	deconfig)
+		/sbin/ifconfig "$interface" up
+		/sbin/ifconfig "$interface" 0.0.0.0
+		rm -f "$RESOLV_DIR/$interface"
+		rebuild_resolv_conf
+		;;
+
+	leasefail|nak)
+		;;
+
+	renew|bound)
+		/sbin/ifconfig "$interface" "$ip" $BROADCAST $NETMASK
+		if [ -n "$ipv6" ]; then
+			wait_for_ipv6_default_route
+		fi
+
+		if [ -n "$staticroutes" ]; then
+			echo "deleting routers"
+			route -n | while read dest gw mask flags metric ref use iface; do
+				[ "$iface" != "$interface" -o "$gw" = "0.0.0.0" ] || \
+					route del -net "$dest" netmask "$mask" gw "$gw" dev "$interface"
+			done
+			set -- $staticroutes
+			while [ -n "$1" -a -n "$2" ]; do
+				route add -net "$1" gw "$2" dev "$interface"
+				shift 2
+			done
+		elif [ -n "$router" ]; then
+			echo "deleting routers"
+			while route del default gw 0.0.0.0 dev "$interface" 2>/dev/null; do
+				:
+			done
+			for i in $router; do
+				route add default gw "$i" dev "$interface"
+			done
+		fi
+
+		IF_FILE="$RESOLV_DIR/$interface"
+		: > "$IF_FILE"
+		search_list=""
+		if [ -n "$search" ]; then
+			search_list="$search"
+		elif [ -n "$domain" ]; then
+			search_list="$domain"
+		fi
+		[ -n "$search_list" ] && echo "search $search_list" >> "$IF_FILE"
+
+		for i in $dns; do
+			echo "adding dns $i"
+			echo "nameserver $i" >> "$IF_FILE"
+		done
+		rebuild_resolv_conf
+		;;
+esac
+
+HOOK_DIR="$0.d"
+for hook in "${HOOK_DIR}/"*; do
+	[ -f "${hook}" -a -x "${hook}" ] || continue
+	"${hook}" "$ACTION"
+done
+
+exit 0

@@ -119,6 +119,7 @@ if [ $HWSIM = 1 ]; then
 	check "hwsim: associated"               'grep -q "^assoc=COMPLETED" $L3/summary.txt'
 	check "hwsim: passphrase not logged"    '! grep -rq "not-a-real-password" $L3'
 	check "hwsim: DHCP lease"               'grep -q "^dhcp=192.168.77.1[0-5][0-9]" $L3/summary.txt'
+	check "hwsim: clean resolv.conf (no #)" '! grep -q "^nameserver .*#" $L3/wifi.log && ! grep -q "nslookup: bad address" $L3/wifi.log'
 	check "hwsim: ping gateway"             'grep -q "^ping_gw=ok" $L3/summary.txt'
 	check "hwsim: no-internet reported"     'grep -q "^ping_inet=failed" $L3/summary.txt'
 	check "hwsim: ssh announced"            'grep -q "ssh root@192.168.77" $T/console-3.log'

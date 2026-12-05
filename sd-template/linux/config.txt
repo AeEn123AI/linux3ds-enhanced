@@ -4,6 +4,9 @@
 # Run the WiFi test automatically at boot (1) or straight to shell (0)
 AUTO_TEST=1
 
+# When AUTO_TEST=0 (shell mode), connect WiFi quietly in the background (1/0)
+SHELL_WIFI=1
+
 # Driver debug output in the logs: 0 off, 1 normal, 2 more, 3 everything
 # (3 makes very large logs - only use it if asked)
 WIFI_DEBUG=1

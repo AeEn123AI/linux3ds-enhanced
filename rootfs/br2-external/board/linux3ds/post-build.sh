@@ -11,6 +11,8 @@ rm -f "$TARGET_DIR/etc/init.d/S01syslogd" "$TARGET_DIR/etc/init.d/S02klogd" \
       "$TARGET_DIR/etc/init.d/S50dropbear"
 chmod 755 "$TARGET_DIR/etc/init.d/S05sd" "$TARGET_DIR/etc/init.d/S30wifi" \
           "$TARGET_DIR/etc/init.d/S40ssh" "$TARGET_DIR/usr/sbin/wifi-test" \
-          "$TARGET_DIR/usr/sbin/bye" "$TARGET_DIR/usr/lib/linux3ds/redact"
+          "$TARGET_DIR/usr/sbin/wifi" "$TARGET_DIR/usr/sbin/bye" \
+          "$TARGET_DIR/usr/sbin/home" "$TARGET_DIR/usr/lib/linux3ds/redact" \
+          "$TARGET_DIR/usr/share/udhcpc/default.script"
 # record what is inside, for the test report
 date -u +%Y-%m-%dT%H:%MZ > "$TARGET_DIR/etc/linux3ds-build"

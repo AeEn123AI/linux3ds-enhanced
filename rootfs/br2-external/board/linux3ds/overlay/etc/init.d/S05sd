@@ -106,7 +106,7 @@ start() {
 	[ -n "$AGB_CLEANUP_MSG" ] && printf '%s' "$AGB_CLEANUP_MSG" > "$dir/agb_cleanup.log"
 	[ -f "$SDL/boot_trace.txt" ] && tr -s ' ' < "$SDL/boot_trace.txt" > "$dir/boot_trace.txt" 2>/dev/null
 	# Clear the loader's green boot-handoff notification LED if MCU LED driver is bound.
-	for led in /sys/class/leds/*3dsmcu*/brightness; do
+	for led in /sys/class/leds/*mcu*led*/brightness /sys/class/leds/*3dsmcu*/brightness; do
 		[ -w "$led" ] && echo 0 > "$led" 2>/dev/null
 	done
 	# full kernel log so far + everything that follows (non-destructive)

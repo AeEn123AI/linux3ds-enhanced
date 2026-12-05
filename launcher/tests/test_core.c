@@ -538,6 +538,8 @@ static void test_sd_install_settings_and_uninstall(void)
 	s.wifi_slot = L3DS_SLOT_SEL_SLOT2;
 	strcpy(s.country, "GB");
 	s.boot_mode = L3DS_BOOT_SHELL_ONLY;
+	assert(s.shell_wifi == true);
+	s.shell_wifi = false;
 	s.log_level = 7;
 	s.wifi_debug = 2;
 	s.ssh_enable = false;
@@ -559,7 +561,11 @@ static void test_sd_install_settings_and_uninstall(void)
 	assert(s2.wifi_slot == L3DS_SLOT_SEL_SLOT2);
 	assert(strcmp(s2.country, "GB") == 0);
 	assert(s2.boot_mode == L3DS_BOOT_SHELL_ONLY);
+	assert(s2.shell_wifi == false);
 	assert(s2.log_level == 7 && s2.wifi_debug == 2 && !s2.ssh_enable);
+	char *ct_body = read_str(ctxt);
+	assert(strstr(ct_body, "SHELL_WIFI=0") != NULL);
+	free(ct_body);
 	assert(strcmp(s2.cmdline_extra, "debug=1") == 0);
 	assert(strcmp(s2.root_password, "mySecretPw") == 0);
 
