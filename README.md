@@ -74,3 +74,7 @@ What cannot be tested without real hardware: the 3DS SD/SDIO controllers,
 AR6014 bring-up on 7.3.7, retail Process9 NWM read-only permissions, and the
 Luma3DS `PMAPP_LaunchFIRMSetParams(0x00000202)` firmlaunch transition itself.
 See [docs/HW_TEST.md](docs/HW_TEST.md).
+
+## Licence and credits
+
+GPL-2.0 (see `LICENSE`), the same as the Linux kernel these patches apply to. Everything here was written by AI (Claude and Gemini agents) for [AeEn123](https://github.com/AeEn123) and tested on his New 3DS XL. It builds on [Peugeot205GTI/linux-3DS](https://github.com/Peugeot205GTI/linux-3DS), the linux-3ds project and Luma3DS / open_agb_firm. No Nintendo firmware is included: the WiFi firmware is dumped read-only from your own console at runtime.
