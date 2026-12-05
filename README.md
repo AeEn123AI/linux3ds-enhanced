@@ -2,10 +2,12 @@
 
 WiFi for Linux running directly on the Nintendo 3DS (no Horizon), on a
 current kernel (**Linux 7.3.7**), with the console's NAND locked away from
-everything that runs.
+everything that runs — now with a **single-CIA seamless HOME Menu launcher**.
 
 * Research and design notes: [WIFI.md](WIFI.md)
-* Hardware test guide (also shipped on the SD card): [docs/HW_TEST.md](docs/HW_TEST.md)
+* Hardware test guide (also shipped in both release zips): [docs/HW_TEST.md](docs/HW_TEST.md)
+* Synthetic AGB_FIRM firmlaunch wrapper notes: [agb_wrapper/README.md](agb_wrapper/README.md)
+* Launcher screenshots (`azahar_*.png` captured in Azahar; `menu_*.png` full 400×480 dual-screen renders from `ui_menu.c`): [docs/screenshots/](docs/screenshots/)
 * Later phases: [ROADMAP.md](ROADMAP.md)
 
 ## What this is built from
@@ -15,43 +17,60 @@ everything that runs.
 | kernel | Linux **v7.3.7** + the 81 3DS/WiFi commits of [Peugeot205GTI/linux-3DS](https://github.com/Peugeot205GTI/linux-3DS) (7.2-based, AR6014 WiFi by techflashYT), cherry-picked without conflicts | `patches/linux/`: NAND guard, NVRAM disabled, O= build fix, per-controller SDIO tracing |
 | loader | [Peugeot205GTI/firm_linux_loader](https://github.com/Peugeot205GTI/firm_linux_loader) | read-only FatFs, NAND sector I/O removed |
 | ARM9 side | [Peugeot205GTI/arm9linuxfw](https://github.com/Peugeot205GTI/arm9linuxfw) | deny-by-default register access (was: any register writable) |
-| userland | buildroot 2026.11, `rootfs/br2-external` | initramfs with iw, wpa_supplicant, udhcpc, dropbear and an automatic, SD-logged WiFi test |
-| firmware | the user's own NWM module (GodMode9 dump) | `tools/ar6014-fwextract`, run on the 3DS at boot, output kept in RAM |
+| userland | buildroot 2026.11, `rootfs/br2-external` | initramfs with `iw`, `wpa_supplicant`, `udhcpc`, `dropbear`, auto SD-logged WiFi test, static IP/DNS/MTU/proxy profile support, temp `/luma/agb.firm` auto-cleanup, `home` (reboot to HOME) / `bye` helpers |
+| firmware | the user's own NWM module (auto-dumped read-only by launcher, or GodMode9 fallback) | `tools/ar6014-fwextract` (on-device RAM extraction) + matching validator in `launcher/source/nwm_fw.c` |
+| CIA launcher | `launcher/` (libctru, Title ID `000400000F4C3300`) + `agb_wrapper/` (adapted from [Igor-Domin/open_agb_firm](https://github.com/Igor-Domin/open_agb_firm)) | first-run RomFS→SD installer, read-only NWM dump, read-only 3DS CFG WiFi slot auto-import (Open/WEP/WPA/WPA2, priorities, static IP/DNS/MTU/proxy), touch+button settings UI & redacted log viewer, seamless Luma3DS firmlaunch (v13.3.3 / v13.4 / v13.5) |
 
 ## Build
 
 Debian 12 host. Needs `gcc-arm-linux-gnueabi gcc-arm-none-eabi
 libnewlib-arm-none-eabi device-tree-compiler bc bison flex libssl-dev
-libelf-dev cpio rsync zip`. Tests also need `qemu-system-arm mtools`.
+libelf-dev cpio rsync zip`. CIA build also needs devkitPro/devkitARM + libctru
+(`/opt/devkitpro`), Project_CTR `makerom`, and `bannertool`. Tests also need
+`qemu-system-arm mtools` (and optional Azahar flatpak for emulator UI checks).
 
 ```
 scripts/fetch-sources.sh      # sources into ~/linux3ds-src (pinned + patches/)
 scripts/build-kernel.sh       # zImage, DTBs, modules  -> ~/linux3ds-build
 scripts/build-rootfs.sh       # initramfs (buildroot)
 scripts/build-boot.sh         # Luma payload + arm9linuxfw
-scripts/make-package.sh       # package/linux3ds-wifi-sd.zip
+scripts/make-package.sh       # package/linux3ds-wifi-sd.zip  (manual fallback)
+scripts/build-launcher.sh     # package/linux3ds-wifi-cia.zip (seamless CIA)
 ```
 
 Every step runs `scripts/check-safety.sh`, which **fails the build** if
-anything could reach the eMMC (NAND) or the NVRAM flash. See WIFI.md section 6.
+anything could reach the eMMC (NAND) or NVRAM flash — including launcher ELF
+symbol checks, source scans, and `cia.rsf` ExHeader permission checks (`0x1085`,
+zero NAND write permissions). See [WIFI.md](WIFI.md) section 6.
 
 ## Tests
 
 ```
+python3 -m unittest discover -s agb_wrapper -v
+make -C launcher/tests test
 python3 tools/ar6014-fwextract/test_fwextract.py <host-built extractor> [extract_wifi.py]
 test/qemu/build-qemu-kernel.sh && test/qemu/build-hostapd.sh
 test/qemu/run-test.sh
 ```
 
-* `test_fwextract.py`: synthetic NCCH files (both NWM pool layouts,
-  plain and LZ `.code`, malformed inputs). Output is byte-identical to
-  3dslinux.org's `extract_wifi.py`.
-* `run-test.sh`: boots the real initramfs on QEMU's ARM11 MPCore machine
-  (realview-eb-mpcore) three times with an SD card image. Boots 1-2 check
-  SD logging, config parsing, on-device extraction and the no-WiFi-hardware
-  path. Boot 3 uses mac80211_hwsim with a fake WPA2 AP in its own network
-  namespace and checks scan, log redaction, association, DHCP, ping and ssh.
+* `agb_wrapper/test_wrapper.py`: validates the synthetic `agb_o3ds.firm` and
+  `agb_n3ds.firm` wrappers against Luma3DS v13.3.3, v13.4, and v13.5 across all
+  `SHOWGBABOOT` × `PATCHUNITINFO` combinations, trampoline disassembly, and
+  tampering rejection.
+* `launcher/tests/test_core.c`: ASan/UBSan host unit tests for SHA-256/SHA-1,
+  PBKDF2-HMAC-SHA1, CRC-16/ARC, 3dbrew `0xC00` CFG WiFi slot parsing (Open, WEP,
+  WPA/WPA2, WPS secondary struct, escaping, non-ASCII hex SSID, priority, static
+  IP/DNS/MTU, proxy), secret redaction, Luma version/config checks, atomic
+  `agb.firm` backup/rollback/recovery, real DTB `/chosen/bootargs` patching,
+  NWM NCCH build+validation, versioned SD install, INI roundtrip, and uninstall.
+* `launcher/tests/make_fake_sdmc.py`: populates synthetic CFG slot blocks, fake
+  logs, and optional synthetic `nwm.app` to run the real CIA in Azahar.
+* `test_fwextract.py`: synthetic NCCH files (both NWM pool layouts, plain and
+  LZ `.code`, malformed inputs).
+* `run-test.sh`: boots the real initramfs on QEMU `realview-eb-mpcore` three
+  times (including `mac80211_hwsim` fake WPA2 AP, redaction, DHCP, ping, SSH).
 
-What these tests can't cover (no emulator models it): the 3DS SD/SDIO
-controllers, the AR6014 itself, and the 3DS machine code on 7.3.7. That needs
-real hardware: [docs/HW_TEST.md](docs/HW_TEST.md).
+What cannot be tested without real hardware: the 3DS SD/SDIO controllers,
+AR6014 bring-up on 7.3.7, retail Process9 NWM read-only permissions, and the
+Luma3DS `PMAPP_LaunchFIRMSetParams(0x00000202)` firmlaunch transition itself.
+See [docs/HW_TEST.md](docs/HW_TEST.md).
