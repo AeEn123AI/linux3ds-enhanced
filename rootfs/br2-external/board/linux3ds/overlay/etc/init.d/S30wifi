@@ -6,7 +6,7 @@ case "$1" in
 		setsid /usr/sbin/wifi-test < /dev/null > /dev/null 2>&1 &
 		;;
 	stop)
-		[ -f /run/linux3ds/wpa.pid ] && kill $(cat /run/linux3ds/wpa.pid) 2>/dev/null
+		killall wpa_supplicant udhcpc 2>/dev/null
 		;;
 esac
 exit 0

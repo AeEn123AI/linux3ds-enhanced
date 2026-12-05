@@ -1,0 +1,41 @@
+#!/bin/sh
+# Filter stdin -> stdout for logs that may be shared:
+#  * SSIDs other than $1 (the user's own network) become <redacted>
+#    (forms: SSID 'x', ssid='x', ssid "x", "SSID: x", iw's "ssid x")
+#  * MAC addresses keep the vendor prefix and last octet: aa:bb:cc:xx:xx:ff
+# Flushes every line so nothing is lost if the system hangs.
+exec awk -v own="$1" '
+function red(s, pre, q,   out, i, j, v) {
+	out = ""
+	while ((i = index(s, pre q)) > 0) {
+		out = out substr(s, 1, i + length(pre q) - 1)
+		s = substr(s, i + length(pre q))
+		j = index(s, q)
+		if (j == 0) { j = length(s) + 1 }
+		v = substr(s, 1, j - 1)
+		out = out ((v == own || v == "") ? v : "<redacted>")
+		s = substr(s, j)
+	}
+	return out s
+}
+{
+	line = $0
+	line = red(line, "SSID ", "\047")
+	line = red(line, "ssid=", "\047")
+	line = red(line, "ssid ", "\"")
+	if (match(line, /^[ \t]*SSID: /)) {
+		v = substr(line, RLENGTH + 1)
+		if (v != own) line = substr(line, 1, RLENGTH) "<redacted>"
+	}
+	if (match(line, /^[ \t]*ssid /)) {
+		v = substr(line, RLENGTH + 1)
+		if (v != own) line = substr(line, 1, RLENGTH) "<redacted>"
+	}
+	while (match(line, /[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]/)) {
+		m = substr(line, RSTART, RLENGTH)
+		line = substr(line, 1, RSTART - 1) substr(m, 1, 9) "xx#xx#" substr(m, 16, 2) substr(line, RSTART + RLENGTH)
+	}
+	gsub(/xx#xx#/, "xx:xx:", line)
+	print line
+	fflush()
+}'

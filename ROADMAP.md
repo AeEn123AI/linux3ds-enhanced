@@ -1,0 +1,93 @@
+# ROADMAP (later phases, not done in this job)
+
+## 0. Immediately after the first hardware test
+
+* Read Alfie's `/linux/logs/NNN/` and fix whatever the N3DS needs: SDIO
+  timing, IRQ storms, firmware upload, WMI connect quirks.
+* If the 3DS machine code itself misbehaves on 7.3.7 but not on 7.2, bisect
+  against the 7.2 tree (same commits, see `scripts/fetch-sources.sh`).
+* Upstream useful bits to Peugeot205GTI/linux-3DS / firm_linux_loader /
+  arm9linuxfw: the NAND guard patches, the out-of-tree build fix, ctr_sdhc
+  `debug_host`, the read-only loader, the on-device firmware extractor.
+* Kernel releases: 7.3 will go EOL soon after 7.4 ships. The 3DS commits
+  cherry-picked onto v7.3.7 without a single conflict, so moving to 7.4 (or
+  to the 2026 LTS, once announced) should be cheap: re-run the cherry-pick
+  in `fetch-sources.sh` with a new `STABLE_TAG`.
+* Corgi3DS experiment (optional): it HLE-emulates the AR6014's BMI and a few
+  HTC/WMI commands. With Alfie's own boot9/boot11/NAND/SD images it might
+  show the loader, the kernel boot and SDIO/BMI on a PC. It would need
+  stubs for the WMI commands ath6kl sends after BMI_DONE.
+
+## 1. Userspace on-screen keyboard (replace the in-kernel one)
+
+The current keyboard lives in the touchscreen driver
+(`drivers/platform/nintendo3ds/tsc/touch.c`) and draws tiny keys with a
+10x18 font.
+
+* Strip the kernel keyboard down to a plain touchscreen + circle-pad input
+  device (`EV_ABS`), and keep the in-kernel one only as an emergency
+  fallback (boot param).
+* A userspace daemon owns the bottom screen (`/dev/fb1` or the bottom part of
+  a DRM/fbdev buffer) and emits keys through **uinput**.
+* **Fancy, big keys:** use the full 320x240 bottom screen. 5 rows of large
+  keys, layers (letters / numbers+symbols / F-keys+navigation), sticky
+  modifiers (Ctrl, Alt, Shift, Super) with visible latched state,
+  key-repeat, and haptic-like visual feedback.
+* Port the **adaptive hitbox model** from `~/3ds-cyberdeck/host/kbdlayout.c`.
+  Keys are drawn at fixed size, but touch targets grow or shrink with the
+  predicted probability of the next character (`kl_growth`, `kl_pick`: d/g
+  scoring, a 60% core that always types the drawn key, growth clamped to
+  0.6..1.6).
+* Prediction source for a terminal: shell-aware. A model over the user's
+  `~/.ash_history`/`~/.bash_history`, the commands in `$PATH`, file names in
+  the current directory, plus a small n-gram for English. A suggestion strip
+  above the keys (tap to complete).
+* Physical buttons as shortcuts: D-pad = arrows, L/R = Shift/Ctrl latch,
+  X = Tab, Y = Esc, START = Enter, SELECT = layer switch.
+
+## 2. Seamless boot (launch from the HOME menu)
+
+* Today: hold START at power-on, then pick from the Luma chainloader menu.
+* Goal: a HOME-menu title that boots Linux, the way TWL_FIRM / open_agb_firm
+  are launched. Options to study:
+  * a small 3DSX/CIA that asks Luma to chainload a FIRM (Luma's
+    "firmlaunch" of a payload from the HOME menu), like the
+    [open_agb_firm](https://github.com/profi200/open_agb_firm) launcher flow;
+  * reboot into the payload via `PXIPM`/`ns` with Luma's chainload
+    extension.
+* Must keep: no FIRM partition writes, payload stays on SD, power off =
+  back to stock.
+
+## 3. More hardware
+
+* Both screens: a proper DRM driver for the 3DS GPU/LCD (PDC) with top and
+  bottom as two CRTCs. The 3D (parallax barrier) top screen in 800x240 mode
+  is already used by the tree; stereo output would need userspace support.
+* Buttons/touch/circle pad: done in kernel; add C-stick/ZL/ZR (New 3DS,
+  via the IR/QTM MCU bus) and the gyro on N3DS.
+* Audio: the CODEC (TSC2117-like on SPI) plus DSP. Needs a CDC/I2S driver
+  and probably the DSP firmware (again from the user's own console only).
+* WiFi follow-ups: power save, suspend, AP mode (Type4 firmware supports
+  "special AP mode"), and the 3DS-local multiplayer modes (research only).
+* Camera, NFC (N3DS), IR (sc16is750 already present).
+* Battery and charging: already present via the MCU charger; add fuel gauge
+  calibration.
+
+## 4. Full desktop environment
+
+* Move from the initramfs to a real root filesystem on the SD's second
+  partition: Void Linux (what 3dslinux.org ships for ARMv6) or a buildroot
+  image. Keep the SD FAT partition untouched.
+* Lightweight X11 or a wlroots compositor (cage/labwc) on the top screen,
+  with the bottom screen as keyboard/touchpad (see 1).
+* zram swap. 256 MB on N3DS is workable for a terminal-centric desktop.
+* Networking UX: a small NetworkManager-less WiFi picker using wpa_cli.
+
+## 5. Safety work that should stay with every phase
+
+* Keep `scripts/check-safety.sh` in every build. Any new driver that needs
+  the ARM9 (e.g. PXI for crypto) must add an explicit, reviewed range to the
+  arm9linuxfw allow list. **Never** the SD/MMC controllers, NDMA/XDMA,
+  `CFG9_SDMMCCTL` or the OTP/boot ROM lock registers.
+* If a root filesystem on SD is added: always `sync`/umount before power-off.
+  Consider a power-button handler that does that.

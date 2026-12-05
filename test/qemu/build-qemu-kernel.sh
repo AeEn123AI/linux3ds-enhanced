@@ -9,5 +9,7 @@ mkdir -p "$QOUT"
 "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$QOUT" "$QOUT/.config" \
 	"$REPO/test/qemu/realview.fragment" >/dev/null
 "${QMAKE[@]}" olddefconfig >/dev/null
-"${QMAKE[@]}" zImage arm/arm-realview-eb-11mp-ctrevb.dtb
+"${QMAKE[@]}" zImage modules arm/arm-realview-eb-11mp-ctrevb.dtb
+rm -rf "$OUT/modules-qemu"
+"${QMAKE[@]}" INSTALL_MOD_PATH="$OUT/modules-qemu" INSTALL_MOD_STRIP=1 modules_install >/dev/null
 echo "qemu kernel: $QOUT/arch/arm/boot/zImage"

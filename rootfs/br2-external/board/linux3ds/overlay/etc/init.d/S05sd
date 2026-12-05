@@ -29,7 +29,7 @@ start() {
 	# keep what is on the card at most ~2 s behind, in case of a hang/panic
 	( while :; do sleep 2; sync; done ) &
 	echo $! > $STATE/sync.pid
-	echo "[3ds-wifi] logging to SD:$dir" > /dev/console
+	echo "[3ds-wifi] logging to SD:${dir#$SD}" > /dev/console
 }
 
 stop() {

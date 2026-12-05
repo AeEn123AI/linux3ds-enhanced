@@ -37,3 +37,13 @@ CONFIG_ATH6KL_DEBUG=y
 # same safety switches as the 3DS kernel
 # CONFIG_DEVMEM is not set
 # CONFIG_MTD is not set
+# software radios + AP for testing the wifi-test success path
+CONFIG_MAC80211=m
+CONFIG_MAC80211_HWSIM=m
+CONFIG_CRYPTO_CCM=m
+CONFIG_CRYPTO_GCM=m
+CONFIG_CRYPTO_CMAC=m
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_ARC4=m
+CONFIG_NAMESPACES=y
+CONFIG_NET_NS=y

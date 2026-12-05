@@ -14,6 +14,16 @@ WIFI_DEBUG=$(cfg WIFI_DEBUG 1)
 COUNTRY=$(cfg COUNTRY "")
 REDACT=$(cfg REDACT_SCAN 1)
 SCAN_ONLY=$(cfg SCAN_ONLY 0)
+# the user's own network name (kept readable in the logs)
+ssid_cfg=$(tr -d '\r' < $SDL/wpa_supplicant.conf 2>/dev/null | sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' | head -n1)
+
+# redact other networks' names / full MACs if REDACT_SCAN=1
+redact() { if [ "$REDACT" = 1 ]; then /usr/lib/linux3ds/redact "$ssid_cfg"; else cat; fi; }
+# like run, but through the redaction filter
+runr() {
+	log "\$ $*"
+	"$@" 2>&1 | redact >> "$LOGDIR/wifi.log"
+}
 
 # ath6kl debug masks (drivers/net/wireless/ath/ath6kl/debug.h)
 #  1: BOOT BMI SDIO HIF HTC WMI WLAN_CFG RECOVERY
@@ -112,17 +122,22 @@ log "\$ modprobe ath6kl_sdio debug_mask=$MASK"
 # a wedged SDIO transfer can block modprobe forever: never wait on it blindly
 modprobe ath6kl_sdio debug_mask=$MASK >> "$LOGDIR/wifi.log" 2>&1 &
 mp=$!
+# ath6kl uploads the firmware inside probe, so modprobe normally returns
+# once wlan0 exists. Wait up to 60 s for modprobe, then up to 20 s for wlan0.
 i=0
-while [ $i -lt 120 ]; do	# up to 60 s for wlan0
-	[ -e /sys/class/net/wlan0 ] && break
+while [ $i -lt 120 ] && kill -0 $mp 2>/dev/null; do
 	sleep 0.5; i=$((i + 1))
 done
 if kill -0 $mp 2>/dev/null; then
-	log "modprobe still running after $((i / 2)) s"
+	log "modprobe still running after 60 s"
 	result modprobe hung
 else
-	wait $mp; log "modprobe exit $?"
+	wait $mp; log "modprobe exit $? after ~$((i / 2)) s"
 fi
+i=0
+while [ $i -lt 40 ] && [ ! -e /sys/class/net/wlan0 ]; do
+	sleep 0.5; i=$((i + 1))
+done
 run lsmod
 if [ ! -e /sys/class/net/wlan0 ]; then
 	result wlan0 missing
@@ -145,12 +160,11 @@ dump_debugfs() {
 if [ -z "$finish" ]; then
 	sect "wiphy"
 	run iw list
-	run iw dev
+	runr iw dev
 	run iw reg get
 	run ip link set wlan0 up
 
 	sect "scan"
-	ssid_cfg=$(tr -d '\r' < $SDL/wpa_supplicant.conf 2>/dev/null | sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' | head -n1)
 	nbss=0
 	for try in 1 2 3; do
 		timeout 30 iw dev wlan0 scan > /tmp/scan.txt 2>&1
@@ -161,14 +175,9 @@ if [ -z "$finish" ]; then
 		sleep 2
 	done
 	if [ "$REDACT" = 1 ]; then
-		# keep neighbours' names and full MACs out of the logs
-		awk -v keep="$ssid_cfg" '
-			/^BSS / { split($2, m, ":"); printf "BSS %s:%s:%s:xx:xx:xx\n", m[1], m[2], m[3]; next }
-			/^\tSSID: / { s = substr($0, 8); print (s == keep && keep != "") ? $0 : "\tSSID: <redacted>"; next }
-			/^\t(freq|signal|capability|last seen)/ { print }
-			/^\t(RSN|WPA):/ { print }
-			/^\t\t \* (Group|Pairwise|Authentication)/ { print }
-		' /tmp/scan.txt >> "$LOGDIR/wifi.log"
+		# only the fields useful for debugging, names/MACs redacted
+		grep -E '^BSS |^	(SSID|freq|signal|capability|last seen|RSN|WPA)|^		 \* (Group|Pairwise|Authentication)' \
+			/tmp/scan.txt | redact >> "$LOGDIR/wifi.log"
 	else
 		cat /tmp/scan.txt >> "$LOGDIR/wifi.log"
 	fi
@@ -200,9 +209,8 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 		sed -i '1i ctrl_interface=/run/wpa_supplicant' /run/wpa_supplicant.conf
 	chmod 600 /run/wpa_supplicant.conf
 	# -dd: verbose; -K would log keys, so it is never used
-	wpa_supplicant -i wlan0 -D nl80211 -c /run/wpa_supplicant.conf -t -dd \
-		> "$LOGDIR/wpa_supplicant.log" 2>&1 &
-	echo $! > $STATE/wpa.pid
+	wpa_supplicant -i wlan0 -D nl80211 -c /run/wpa_supplicant.conf -t -dd 2>&1 |
+		redact > "$LOGDIR/wpa_supplicant.log" &
 	state=""
 	i=0
 	while [ $i -lt 90 ]; do
@@ -212,7 +220,7 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 		[ "$s" = COMPLETED ] && break
 	done
 	run wpa_cli -p /run/wpa_supplicant -i wlan0 status
-	run iw dev wlan0 link
+	runr iw dev wlan0 link
 	result assoc "${state:-none}"
 	if [ "$state" = COMPLETED ]; then
 		say "associated with the access point"
@@ -270,7 +278,7 @@ sect "summary"
 cp $STATE/results "$LOGDIR/summary.txt"
 cat $STATE/results >> "$LOGDIR/wifi.log"
 sync
-say "test finished - logs in $LOGDIR, synced. Safe to hold POWER to switch off."
+say "test finished - logs in SD:${LOGDIR#$SD}, synced. Safe to hold POWER to switch off."
 
 # keep watching the link so drops/hangs show up in the log
 if [ -e /sys/class/net/wlan0 ]; then
@@ -279,7 +287,7 @@ if [ -e /sys/class/net/wlan0 ]; then
 			sleep 60
 			{
 				echo "[$(ts)] ---- monitor"
-				iw dev wlan0 link
+				iw dev wlan0 link | redact
 				grep -i -E 'sdhc|10122000' /proc/interrupts
 			} >> "$LOGDIR/monitor.log" 2>&1
 		done

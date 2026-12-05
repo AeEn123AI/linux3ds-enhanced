@@ -1,0 +1,23 @@
+#!/bin/sh
+# QEMU test only: three mac80211_hwsim radios. wlan0 is the "3DS" client.
+# The access points live in their own network namespace (like a real
+# router would be a separate box): wlan1 is the user's AP "TestNet"
+# (WPA2-PSK, DHCP, gateway 192.168.77.1), wlan2 a neighbour AP whose name
+# must never show up in the logs (REDACT_SCAN=1).
+[ "$1" = start ] || exit 0
+modprobe mac80211_hwsim radios=3
+i=0; while [ ! -e /sys/class/net/wlan2 ] && [ $i -lt 50 ]; do sleep 0.2; i=$((i+1)); done
+unshare -n sleep 100000 &
+ns=$!
+sleep 0.5
+iw phy phy1 set netns $ns
+iw phy phy2 set netns $ns
+in_ns() { nsenter -t $ns -n "$@"; }
+in_ns ip link set lo up
+in_ns ip link set wlan1 up
+in_ns ip addr add 192.168.77.1/24 dev wlan1
+in_ns ip link set wlan2 up
+in_ns hostapd -B /etc/fakeap/testnet.conf /etc/fakeap/neighbour.conf > /dev/console 2>&1
+mkdir -p /var/lib/misc; touch /var/lib/misc/udhcpd.leases
+in_ns udhcpd /etc/fakeap/udhcpd.conf
+echo "[fakeap] TestNet on wlan1, Neighbour-SECRET-NAME on wlan2 (netns $ns)" > /dev/console

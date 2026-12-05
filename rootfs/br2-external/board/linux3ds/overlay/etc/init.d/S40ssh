@@ -1,5 +1,6 @@
 #!/bin/sh
-# Dropbear SSH server, started by wifi-test once there is a network.
+# Dropbear SSH server. Started at boot (listens once wlan0 has an address);
+# wifi-test calls it again after DHCP, which is a no-op if it is running.
 # Login: key from /linux/authorized_keys and/or ROOT_PASSWORD in config.txt.
 # The host key is kept in /linux/ssh/ so it stays the same across boots.
 . /usr/lib/linux3ds/common.sh
