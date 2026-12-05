@@ -885,6 +885,8 @@ void l3ds_ui_run_auto_setup(L3dsAppState *app, bool force_files, bool force_nwm)
 	/* Step 2: Check / read-only dump NWM WiFi firmware */
 	draw_progress_frame(app, "2/4  Checking NWM WiFi firmware...",
 			    "Reading console NWM module (read-only)", 2, 4, lptrs, nl);
+	l3ds_nwm_set_log_dir(app->linux_dir);
+	l3ds_launcher_log(app->linux_dir, "setup: step 2 NWM check/dump start");
 	bool nwm_ok = (!force_nwm && l3ds_nwm_validate_file(app->nwm_path, &app->nwm) == 0);
 	if (nwm_ok) {
 		snprintf(lbuf[nl++], 192, "[OK] NWM firmware already valid (%s pool)",

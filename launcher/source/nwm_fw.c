@@ -20,6 +20,7 @@
 
 #ifdef __3DS__
 #include <3ds.h>
+#include "settings.h"
 #endif
 
 #define AR6014_MAIN_DST    0x00524C00u
@@ -435,6 +436,9 @@ static Result read_fs_handle_all(Handle fh, uint8_t **out, size_t *out_len)
 	return 0;
 }
 
+static const char *g_nwm_logdir = NULL;
+#define NWMLOG(...) do { if (g_nwm_logdir) l3ds_launcher_log(g_nwm_logdir, __VA_ARGS__); } while (0)
+
 /* Open a read-only file inside ARCHIVE_SAVEDATA_AND_CONTENT (0x2345678A). */
 static Result open_ncch_ro(u64 title_id, const u32 file_path[5], Handle *fh)
 {
@@ -520,6 +524,7 @@ static int try_dump_nwm_title(u64 title_id, uint8_t **ncch_out, size_t *ncch_len
 	uint8_t *code = NULL;
 	size_t code_len = 0;
 
+	NWMLOG("nwm: try %016llX", (unsigned long long)title_id);
 	/* 1. Try optional raw NCCH header (HeaderAccessType = 2) */
 	{
 		static const u32 fp_hdr[5] = { 0, 0, 3, 2, 0 };
@@ -548,6 +553,7 @@ static int try_dump_nwm_title(u64 title_id, uint8_t **ncch_out, size_t *ncch_len
 		}
 	}
 
+	NWMLOG("nwm: hdr=%d exh=%08lX", has_raw_hdr, (unsigned long)r_exh);
 	/* 3. Try decrypted ExeFS .code via fs:USER (type=1 Code, then type=2 ExeFS) */
 	Result r_code = (Result)0xD8E007F7u;
 	for (u32 ntype = 1; ntype <= 2 && !code; ntype++) {
@@ -560,8 +566,18 @@ static int try_dump_nwm_title(u64 title_id, uint8_t **ncch_out, size_t *ncch_len
 		}
 	}
 
-	/* 4. Read-only PXIPM (+ optional fs:LDR) fallback if either piece failed */
-	if ((!has_exh || !code) && R_SUCCEEDED(pxiPmInit())) {
+	NWMLOG("nwm: code=%08lX len=%lu", (unsigned long)r_code, (unsigned long)code_len);
+	/* 4. Read-only PXIPM (+ optional fs:LDR) fallback if either piece failed.
+	 * pxi:pm and fs:LDR allow very few sessions and are normally held by pm/loader;
+	 * with the default blocking srv policy srvGetServiceHandle() then waits FOREVER
+	 * (real-HW hang 2026-12-05). Use non-blocking lookups so we fail fast instead. */
+	Result r_pxi = (Result)0xD8E007F7u;
+	if (!has_exh || !code) {
+		srvSetBlockingPolicy(true);
+		r_pxi = pxiPmInit();
+		NWMLOG("nwm: pxiPmInit=%08lX", (unsigned long)r_pxi);
+	}
+	if ((!has_exh || !code) && R_SUCCEEDED(r_pxi)) {
 		FS_ProgramInfo pi = { .programId = title_id, .mediaType = MEDIATYPE_NAND };
 		FS_ProgramInfo ui = { .programId = title_id, .mediaType = MEDIATYPE_NAND };
 		u64 prog_handle = 0;
@@ -584,6 +600,8 @@ static int try_dump_nwm_title(u64 title_id, uint8_t **ncch_out, size_t *ncch_len
 		}
 		pxiPmExit();
 	}
+	srvSetBlockingPolicy(false);
+	NWMLOG("nwm: after pxi exh=%08lX code=%08lX", (unsigned long)r_exh, (unsigned long)r_code);
 
 	*r_code_out = r_code;
 	*r_exh_out = r_exh;
@@ -600,6 +618,15 @@ static int try_dump_nwm_title(u64 title_id, uint8_t **ncch_out, size_t *ncch_len
 	return rc;
 }
 #endif
+
+void l3ds_nwm_set_log_dir(const char *sd_linux_dir)
+{
+#ifdef __3DS__
+	g_nwm_logdir = sd_linux_dir;
+#else
+	(void)sd_linux_dir;
+#endif
+}
 
 int l3ds_nwm_dump_from_horizon(bool is_new3ds, const char *out_path,
 			       L3dsNwmInfo *info)

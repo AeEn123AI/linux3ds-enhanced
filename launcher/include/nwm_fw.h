@@ -47,6 +47,7 @@ int l3ds_nwm_build_ncch(const uint8_t *raw_ncch_hdr,
  * Uses strictly FS_OPEN_READ on ARCHIVE_SAVEDATA_AND_CONTENT (0x2345678A)
  * with PXIPM/fs:LDR read-only fallback. Never writes to NAND.
  * Returns 0 on success, -1 on failure (populates info->error with hex Result). */
+void l3ds_nwm_set_log_dir(const char *sd_linux_dir);
 int l3ds_nwm_dump_from_horizon(bool is_new3ds, const char *out_path,
 			       L3dsNwmInfo *info);
 
