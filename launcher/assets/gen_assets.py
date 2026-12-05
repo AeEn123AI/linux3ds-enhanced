@@ -98,10 +98,10 @@ def make_banner(out_path: Path) -> None:
     d.text((27, 81), "Kernel 7.3.7  |  AR6014 WiFi", fill=(52, 211, 153, 255), font=font_sub)
     d.text((27, 97), "NAND-locked  |  Seamless Boot", fill=(148, 163, 184, 255), font=font_sm)
 
-    # WiFi badge on right side
-    cx, cy = 212, 82
+    # WiFi badge on right side (aligned beside "Linux 3DS", clear of subtitle)
+    cx, cy = 212, 70
     d.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(56, 189, 248, 255))
-    for r, col in ((11, (56, 189, 248, 255)), (19, (52, 211, 153, 255)), (27, (125, 211, 252, 210))):
+    for r, col in ((10, (56, 189, 248, 255)), (17, (52, 211, 153, 255)), (24, (125, 211, 252, 210))):
         d.arc([cx - r, cy - r, cx + r, cy + r], start=220, end=320, fill=col, width=3)
 
     img.save(out_path)

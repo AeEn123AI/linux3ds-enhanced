@@ -2,3 +2,15 @@
 /package/
 *.o
 __pycache__/
+/launcher/build/
+/launcher/romfs_stage/
+/launcher/linux3ds_launcher.3dsx
+/launcher/linux3ds_launcher.bnr
+/launcher/linux3ds_launcher.cia
+/launcher/linux3ds_launcher.elf
+/launcher/linux3ds_launcher.lst
+/launcher/linux3ds_launcher.map
+/launcher/linux3ds_launcher.smdh
+/launcher/tests/test_core
+/launcher/Makefile.bak
+
