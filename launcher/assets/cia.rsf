@@ -133,6 +133,8 @@ AccessControlInfo:
   # Services used (read-only on NAND/CFG/AC; firmlaunch via pm:app)
   ServiceAccessControl:
     - APT:U
+    - Loader
+    - PxiPM
     - ac:i
     - ac:u
     - cfg:i
@@ -145,7 +147,6 @@ AccessControlInfo:
     - hid:USER
     - pm:app
     - ptm:u
-    - pxi:pm
 
 SystemControlInfo:
   SaveDataSize            : 0KB

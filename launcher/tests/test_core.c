@@ -569,6 +569,90 @@ static void test_sd_install_settings_and_uninstall(void)
 	assert(system(cmd) == 0);
 }
 
+struct mock_read_ctx {
+	const uint8_t *data;
+	size_t size;
+	int mode; /* 0=strict full-size, 1=always E0C046F9, 2=short reads, 3=reject >64K */
+	int calls;
+};
+
+static int32_t mock_read_fn(void *vctx, uint32_t *got, uint64_t off,
+			    void *buf, uint32_t len)
+{
+	struct mock_read_ctx *c = (struct mock_read_ctx *)vctx;
+	c->calls++;
+	*got = 0;
+	if (c->mode == 0) {
+		/* Retail Process9 ExeFS rule: must read exact filesize from offset 0. */
+		if (off != 0 || len != c->size)
+			return (int32_t)0xE0C046F9u;
+		memcpy(buf, c->data, len);
+		*got = len;
+		return 0;
+	}
+	if (c->mode == 1)
+		return (int32_t)0xE0C046F9u;
+	if (c->mode == 2) {
+		uint32_t n = len > 30000u ? 30000u : len;
+		if (off + n > c->size)
+			return (int32_t)0xC8804478u;
+		memcpy(buf, c->data + off, n);
+		*got = n;
+		return 0;
+	}
+	if (len > 0x10000u)
+		return (int32_t)0xD8E007F2u;
+	if (off + len > c->size)
+		return (int32_t)0xC8804478u;
+	memcpy(buf, c->data + off, len);
+	*got = len;
+	return 0;
+}
+
+static void test_nwm_read_all_strategy(void)
+{
+	const size_t sz = 0x31234u; /* > 64 KiB and unaligned to 0x200 */
+	uint8_t *src = malloc(sz);
+	assert(src != NULL);
+	for (size_t i = 0; i < sz; i++)
+		src[i] = (uint8_t)((i * 31u + 7u) & 0xFFu);
+
+	uint8_t *out = NULL;
+	size_t out_len = 0;
+
+	/* 1. Strict ExeFS whole-file read succeeds in exactly 1 call. */
+	struct mock_read_ctx c0 = { src, sz, 0, 0 };
+	assert(l3ds_nwm_read_all_cb(sz, mock_read_fn, &c0, &out, &out_len) == 0);
+	assert(c0.calls == 1 && out_len == sz && memcmp(out, src, sz) == 0);
+	free(out);
+
+	/* 2. 0xE0C046F9 fails fast in 1 call without chunked retry. */
+	struct mock_read_ctx c1 = { src, sz, 1, 0 };
+	assert(l3ds_nwm_read_all_cb(sz, mock_read_fn, &c1, &out, &out_len) ==
+	       (int32_t)0xE0C046F9u);
+	assert(c1.calls == 1 && out == NULL && out_len == 0);
+
+	/* 3. Short read continuation drains entire buffer. */
+	struct mock_read_ctx c2 = { src, sz, 2, 0 };
+	assert(l3ds_nwm_read_all_cb(sz, mock_read_fn, &c2, &out, &out_len) == 0);
+	assert(c2.calls > 1 && out_len == sz && memcmp(out, src, sz) == 0);
+	free(out);
+
+	/* 4. Non-0xE0C046F9 error on full-size read falls back to 64 KiB chunks. */
+	struct mock_read_ctx c3 = { src, sz, 3, 0 };
+	assert(l3ds_nwm_read_all_cb(sz, mock_read_fn, &c3, &out, &out_len) == 0);
+	assert(c3.calls == 5 && out_len == sz && memcmp(out, src, sz) == 0);
+	free(out);
+
+	/* 5. Zero and oversized (> 8 MiB) rejected without calling read_fn. */
+	struct mock_read_ctx c4 = { src, sz, 0, 0 };
+	assert(l3ds_nwm_read_all_cb(0, mock_read_fn, &c4, &out, &out_len) < 0);
+	assert(l3ds_nwm_read_all_cb(9u << 20, mock_read_fn, &c4, &out, &out_len) < 0);
+	assert(c4.calls == 0);
+
+	free(src);
+}
+
 int main(void)
 {
 	printf("Running linux3ds-wifi launcher host unit tests...\n");
@@ -580,6 +664,7 @@ int main(void)
 	RUN_TEST(test_luma_checks_and_wrapper_tx);
 	RUN_TEST(test_dtb_patch_real);
 	RUN_TEST(test_nwm_build_and_validate);
+	RUN_TEST(test_nwm_read_all_strategy);
 	RUN_TEST(test_sd_install_settings_and_uninstall);
 	printf("All %d launcher core test suites PASSED.\n", g_pass);
 	return 0;

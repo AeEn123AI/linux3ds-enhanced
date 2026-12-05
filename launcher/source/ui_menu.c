@@ -895,8 +895,9 @@ void l3ds_ui_run_auto_setup(L3dsAppState *app, bool force_files, bool force_nwm)
 		snprintf(lbuf[nl++], 192, "[OK] NWM dumped read-only (%08lX, %s)",
 			 (unsigned long)(app->nwm.title_id & 0xFFFFFFFFu),
 			 app->nwm.layout_name);
-		l3ds_launcher_log(app->linux_dir, "setup: dumped NWM %016llX (%s pool, %zu B)",
+		l3ds_launcher_log(app->linux_dir, "setup: dumped NWM %016llX via %s (%s pool, %zu B)",
 				  (unsigned long long)app->nwm.title_id,
+				  app->nwm.source[0] ? app->nwm.source : "horizon",
 				  app->nwm.layout_name, app->nwm.container_size);
 	} else {
 		snprintf(lbuf[nl++], 192, "[!] NWM dump failed (GM9 script installed)");
@@ -1302,21 +1303,31 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 				     "Reading NWM module (read-only)...");
 			ui_fill_gradient_v(&bot, COL_BG_TOP, COL_BG_BOT);
 			present();
+			l3ds_nwm_set_log_dir(app->linux_dir);
+			l3ds_launcher_log(app->linux_dir, "tools: manual NWM dump start");
 			if (l3ds_nwm_dump_from_horizon(app->is_new3ds, app->nwm_path, &app->nwm) == 0) {
-				char msg[260];
+				l3ds_launcher_log(app->linux_dir, "tools: dumped NWM %016llX via %s (%s pool, %zu B)",
+						  (unsigned long long)app->nwm.title_id,
+						  app->nwm.source[0] ? app->nwm.source : "horizon",
+						  app->nwm.layout_name, app->nwm.container_size);
+				char msg[300];
 				snprintf(msg, sizeof(msg),
 					 "Dumped & verified /linux/nwm.app!\n\n"
 					 "Title ID: %016llX\n"
+					 "Source: %s\n"
 					 "Literal pool: %s (at .code+0x%zx)\n"
 					 "AR6014FW container: %zu bytes\n"
 					 "NAND was only read; never written.",
 					 (unsigned long long)app->nwm.title_id,
+					 app->nwm.source[0] ? app->nwm.source : "horizon",
 					 app->nwm.layout_name,
 					 app->nwm.pool_offset,
 					 app->nwm.container_size);
 				show_message_modal(app, "NWM Firmware Ready", msg, COL_EMERALD_LT);
 				set_toast(app, COL_EMERALD_LT, "NWM firmware dumped & verified.");
 			} else {
+				l3ds_launcher_log(app->linux_dir, "tools: NWM dump failed: %s",
+						  app->nwm.error);
 				char msg[320];
 				snprintf(msg, sizeof(msg),
 					 "Automatic read-only NWM dump failed:\n%s\n\n"

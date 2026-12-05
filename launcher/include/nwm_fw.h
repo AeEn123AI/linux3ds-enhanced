@@ -19,8 +19,23 @@ typedef struct {
 	size_t blob_sizes[4];     /* stub data, stub code, main type1, database */
 	size_t container_size;    /* resulting AR6014FW container size */
 	uint64_t title_id;        /* from NCCH program ID if present */
+	char source[32];          /* e.g. "fs:USER(t2)+Loader" */
 	char error[128];
 } L3dsNwmInfo;
+
+/* Callback used by l3ds_nwm_read_all_cb() so the ExeFS single-shot read
+ * strategy (required by retail Process9 to avoid 0xE0C046F9) is unit-testable
+ * on the host as well as used on-device for FSFILE_Read(). */
+typedef int32_t (*L3dsNwmReadFn)(void *ctx, uint32_t *got, uint64_t offset,
+				 void *buf, uint32_t len);
+
+/* Read `size` bytes via `read_fn`, attempting a single full-size read from
+ * offset 0 first (mandatory for retail 3DS ExeFS SHA-256 verification;
+ * chunking returns 0xE0C046F9 IncorrectExeFSReadSize). Continues on short
+ * reads, does not retry chunked on 0xE0C046F9, and falls back to 64 KiB
+ * chunks on other initial read errors. Caller frees *out. */
+int32_t l3ds_nwm_read_all_cb(uint64_t size, L3dsNwmReadFn read_fn, void *ctx,
+			     uint8_t **out, size_t *out_len);
 
 /* Validate a decrypted NCCH (.app) buffer using the exact ar6014-fwextract
  * logic (NCCH header, ExHeader codeSetInfo, optional BLZ decompression,
@@ -44,8 +59,11 @@ int l3ds_nwm_build_ncch(const uint8_t *raw_ncch_hdr,
 
 /* Read-only dump of the console's NWM system module from Horizon NAND to
  * out_path (on SDMC, via atomic .tmp + validate + rename).
- * Uses strictly FS_OPEN_READ on ARCHIVE_SAVEDATA_AND_CONTENT (0x2345678A)
- * with PXIPM/fs:LDR read-only fallback. Never writes to NAND.
+ * Strictly read-only (FS_OPEN_READ on 0x2345678A / 0x2345678E; never writes
+ * NAND) and strictly non-blocking (checks srvIsServiceRegistered, sets
+ * srvSetBlockingPolicy(true), enforces a wall-clock time budget, and uses
+ * Luma's svcControlService(SERVICEOP_STEAL_CLIENT_SESSION) only when Luma
+ * k11_extension is detected).
  * Returns 0 on success, -1 on failure (populates info->error with hex Result). */
 void l3ds_nwm_set_log_dir(const char *sd_linux_dir);
 int l3ds_nwm_dump_from_horizon(bool is_new3ds, const char *out_path,

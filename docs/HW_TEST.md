@@ -14,14 +14,17 @@ You can use either:
   the GodMode9 script, edit `wpa_supplicant.conf`, and boot via `START+POWER`
   from Luma's chainloader.
 
-> **Hardware qualification note:** All host unit tests, Luma3DS `patchAgbFirm`
-> simulations (v13.3.3 / v13.4 / v13.5), the 3-boot QEMU `mac80211_hwsim` WiFi
-> test, and the Azahar emulator CIA test (auto-setup + fake CFG slots + UI)
-> pass, but **real 3DS hardware has not been tested yet** (including the
-> synthetic `/luma/agb.firm` firmlaunch transition, LCD backlight state after
-> firmlaunch, userland NWM dump permissions on retail Process9, and the real
-> AR6014 SDIO bring-up). If seamless boot or auto NWM dump hits a snag, the
-> manual fallback files are already installed on your SD card.
+> **Hardware qualification note:** All host unit tests (10/10 under ASan/UBSan),
+> Luma3DS `patchAgbFirm` simulations (v13.3.3 / v13.4 / v13.5), the 3-boot QEMU
+> `mac80211_hwsim` WiFi test, and the Azahar emulator CIA test pass. Initial
+> testing on a retail New 3DS XL (Luma3DS v13.x) confirmed **FBI CIA install,
+> launcher boot, RomFS→SD setup, and read-only 3DS CFG WiFi slot auto-import
+> (`3 slots, country=GB`)**, and uncovered the retail NWM dump quirks fixed
+> below. Still **untested on real hardware**: the updated multi-tier NWM
+> auto-dump, the synthetic `/luma/agb.firm` firmlaunch transition, LCD backlight
+> state after firmlaunch, real AR6014 SDIO bring-up, and MCU reboot (`home`).
+> If seamless boot or auto NWM dump hits a snag, the manual fallback files are
+> already installed on your SD card.
 
 ## Safety, in short
 
@@ -112,10 +115,84 @@ updated CIA), it automatically:
 4. Saves `/linux/launcher.ini`, `/linux/config.txt`, and updates
    `/chosen/bootargs` on both DTBs.
 
-If step 2 reports `NWM FW: Missing` (e.g. if retail Process9 returns an access
-error for your firmware version), note the hex error shown under *Tools → Dump
-NWM Firmware*, and use the GodMode9 fallback script already installed on your
-SD card (see Option B step 2 below).
+If step 2 reports `NWM FW: Missing`, inspect `/linux/logs/launcher.log` (also
+viewable under *Tools → View Last Boot Log* → `launcher.log`), and use the
+GodMode9 fallback script already installed on your SD card (see Option B step 2
+below).
+
+#### How read-only NWM auto-dump works on retail Luma3DS v13.x
+
+Every title read uses strictly `FS_OPEN_READ` on the decrypted content archives
+(`0x2345678A` / `0x2345678E`) and never touches raw NAND archives or writes to
+NAND. The multi-tier order in `launcher/source/nwm_fw.c` was derived from our
+initial New 3DS XL test log plus primary `LumaTeam/Luma3DS` (v13.3.3–v13.5),
+`libctru`, `3dbrew`, `neobrain/braindump`, and `zoogie/DSP1` sources:
+
+* **Decoded results from the first New 3DS XL run:**
+  * `0xE0E046BE` (`RL_USAGE`, `RS_INVALIDARG`, `RM_FS`, desc `702` / `0x2BE` —
+    `InvalidPath`, 3dbrew *Filesystem services PXI* & Azahar `file_sys/errors.h`):
+    `ARCHIVE_SAVEDATA_AND_CONTENT` (`0x2345678A`) only supports binary
+    `filepath_type` `0` (RomFS), `1` (Code), and `2` (ExeFS); `type=3` header /
+    ExHeader paths do not exist on retail `fs:USER`.
+  * `0xE0C046F9` (`RL_USAGE`, `RS_NOTSUPPORTED`, `RM_FS`, desc `761` / `0x2F9` —
+    `IncorrectExeFSReadSize`, 3dbrew *Filesystem services PXI* & Azahar
+    `file_sys/errors.h`): *"Specified read-size doesn't match the actual
+    filesize, when accessing ExeFS."* Retail Process9 SHA-256-verifies ExeFS
+    sections on read and requires a **single full-size** `FSFILE_Read(fh, &got, 0, buf, size)`
+    (as done in `neobrain/braindump` `main.cpp:159`, `zoogie/DSP1` `main.c:212`,
+    and Luma `loader.c:213`). Our earlier 64 KiB chunked read triggered this
+    error even though `.code` had opened cleanly.
+  * `0xD0401834` (`RL_TEMPORARY`, `RS_WOULDBLOCK`, `RM_OS`, desc `52` / `0x034`
+    — `libctru` `srv.h`): returned by non-blocking `srvGetServiceHandleDirect()`
+    when a service's `maxSessions` is full. `PxiPM` (`maxSessions = 1`) and
+    `fs:LDR` are permanently held by Luma's `loader` sysmodule
+    (`sysmodules/loader/source/main.c:110,116`).
+* **Retail fallback chain (per candidate TID: `20002D03` → `00002D03` → `00002D02`):**
+  1. **`.code` via `fs:USER` (`0x2345678A`, `FS_OPEN_READ`):** tries `type=2`
+     (ExeFS) then `type=1` (Code) with a **single full-size `FSFILE_Read()`**
+     (falling back to 64 KiB chunks only on non-`0xE0C046F9` errors). Under
+     Luma3DS, `pm` registers processes with full `fs_access_info`
+     (`sysmodules/pm/source/launch.c:77`) and `sm` omits service ACL checks
+     (`sysmodules/sm/source/services.c:42`), while our CIA ExHeader itself
+     remains minimal (`FS access: 0x1085`, zero NAND write permissions).
+  2. **`ExHeader` (`0x400` B) via `Loader`:** Luma's `loader` registers
+     `"Loader"` with **`maxSessions = 2`** across v13.3.3, v13.4, and v13.5
+     (`sysmodules/loader/source/main.c`). Only `pm` holds a persistent session,
+     so slot 2 is normally open without stealing. Runs `RegisterProgram` →
+     `GetProgramInfo` → `UnregisterProgram` (strictly read-only; if `code` from
+     step 1 fails literal-pool validation with this `ExHeader`, it falls back
+     to `fs:LDR` while `programHandle` is live). If slot 2 is busy, falls back
+     to stealing `"Loader"` via Luma's custom SVC `0xB0`
+     (`svcControlService(SERVICEOP_STEAL_CLIENT_SESSION)`).
+  3. **`ExHeader` via `PxiPM`:** if `Loader` failed (or returned a `0xEEEE0000`
+     external `/luma/sysmodules/*.cxi` cookie), tries non-blocking `"PxiPM"`,
+     then steals `loader`'s `"PxiPM"` client session via `svc 0xB0` (recorded
+     by `k11_extension/source/svc/SendSyncRequest.c:111` when `loader` boots).
+     Uses a `0x400`-aligned single-page buffer for `IPC_Desc_PXIBuffer`.
+  4. **`.code` via `fs:LDR` (`0x2345678E`, `FS_OPEN_READ`):** if step 1 did not
+     yield a validated `.code`, opens `"fs:LDR"` non-blocking (calling
+     `FS:Initialize` only on a fresh session) or steals `loader`'s initialized
+     `"fs:LDR"` session via `svc 0xB0` (**skipping `FS:Initialize`** so
+     `loader`'s PID binding is preserved), then reads `content_type=1` `".code"`
+     in one full-size `FSFILE_Read()` (matching `loader.c:203–213`).
+  5. **Compat probe:** only if both `Loader` and `PxiPM` failed, logs a legacy
+     `0x2345678A` `type=3` probe before moving to the next title ID.
+* **Non-blocking & Luma safety guarantees:**
+  * Checks `srvIsServiceRegistered()` (`cmd 0x000E00C0`, implemented in Luma
+    `sm/source/srv.c:160`) before `srvGetServiceHandleDirect()` with
+    `srvSetBlockingPolicy(true)`, avoiding hangs on both full (`0xD0401834`)
+    and unregistered (`0xD0406401`) services.
+  * `svc 0xB0` is dispatched by Luma's `k11_extension/source/svcHandler.s`
+    without requiring an ExHeader SVC ACL bit, and is guarded by
+    `svcGetSystemInfo(&out, 0x20000, 0) == 1` (`GetSystemInfo.c`) so it never
+    executes on stock firmware or Azahar (`kext=0`).
+  * `ControlService.c:90` returns positive `0x09401BFE` when a session name is
+    absent (`R_SUCCEEDED()` is true), so stolen handles require `res == 0 && h != 0`.
+  * Enforces a 15-second total wall-clock budget (`osGetTime()`).
+  * Every call logs to `/linux/logs/launcher.log` (look for
+    `nwm: ok 0004013020002D03 via fs:USER(t2)+Loader ...` or `via fs:LDR*(t1)+...`;
+    `*` marks a stolen session handle, closed via `svcCloseHandle()` which only
+    drops our process's reference).
 
 ### 3. Settings menu (touch or buttons)
 
