@@ -3,46 +3,73 @@
 # /luma/agb.firm wrapper, and stream the kernel log to /linux/logs/NNN/.
 . /usr/lib/linux3ds/common.sh
 
+AGB_CLEANUP_MSG=""
+log_agb() {
+	AGB_CLEANUP_MSG="$AGB_CLEANUP_MSG$1
+"
+	echo "[3ds-wifi] $1" > /dev/console
+}
+
 cleanup_temp_agb_firm() {
 	marker="$SDL/.agb_active"
 	active="$SD/luma/agb.firm"
 	backup="$SD/luma/agb.firm.linux3ds-old"
-	[ -f "$marker" ] || return 0
+
+	if [ ! -f "$marker" ]; then
+		# Even without a marker, remove our own leftover wrapper if no backup exists.
+		if [ -f "$active" ] && [ ! -f "$backup" ] &&
+		   head -c 16384 "$active" 2>/dev/null | tr '\0' '\n' | grep -Fq 'L3DS-AGBW-V1-S3'; then
+			rm -f "$active"
+			sync
+			log_agb "cleaned up unmarked temporary /luma/agb.firm"
+		elif [ -f "$active" ]; then
+			sz=$(wc -c < "$active" 2>/dev/null | tr -dc 0-9)
+			log_agb "foreign /luma/agb.firm present (${sz:-?} B); untouched"
+		fi
+		return 0
+	fi
 
 	expected=$(tr -d '\r' < "$marker" | sed -n 's/^sha256=//p' | head -n1)
 	if [ -f "$active" ]; then
-		if [ -z "$expected" ]; then
-			echo "[3ds-wifi] .agb_active missing sha256; leaving /luma/agb.firm untouched" > /dev/console
-			return 0
+		owned=0
+		if [ -n "$expected" ]; then
+			actual=$(sha256sum "$active" 2>/dev/null | cut -d' ' -f1)
+			[ "$actual" = "$expected" ] && owned=1
 		fi
-		actual=$(sha256sum "$active" 2>/dev/null | cut -d' ' -f1)
-		if [ "$actual" != "$expected" ]; then
-			echo "[3ds-wifi] /luma/agb.firm hash differs (user file); leaving untouched" > /dev/console
+		if [ "$owned" = 0 ] &&
+		   head -c 16384 "$active" 2>/dev/null | tr '\0' '\n' | grep -Fq 'L3DS-AGBW-V1-S3'; then
+			owned=1
+		fi
+		if [ "$owned" = 0 ]; then
+			sz=$(wc -c < "$active" 2>/dev/null | tr -dc 0-9)
+			log_agb "/luma/agb.firm differs (${sz:-?} B, user file); leaving untouched"
 			[ -f "$backup" ] || rm -f "$marker"
 			return 0
 		fi
 		if [ -f "$backup" ]; then
 			bsha=$(sha256sum "$backup" 2>/dev/null | cut -d' ' -f1)
+			bsz=$(wc -c < "$backup" 2>/dev/null | tr -dc 0-9)
 			if cp "$backup" "$active.restore" 2>/dev/null &&
 			   [ "$(sha256sum "$active.restore" 2>/dev/null | cut -d' ' -f1)" = "$bsha" ] &&
 			   mv -f "$active.restore" "$active" 2>/dev/null; then
 				rm -f "$backup" "$marker"
 				sync
-				echo "[3ds-wifi] restored previous /luma/agb.firm from backup" > /dev/console
+				log_agb "restored previous /luma/agb.firm from backup (${bsz:-?} B)"
 			else
 				rm -f "$active.restore" 2>/dev/null
-				echo "[3ds-wifi] warning: failed to restore /luma/agb.firm backup" > /dev/console
+				log_agb "warning: failed to restore /luma/agb.firm backup"
 			fi
 		else
 			rm -f "$active" "$marker"
 			sync
-			echo "[3ds-wifi] cleaned up temporary /luma/agb.firm" > /dev/console
+			log_agb "cleaned up temporary /luma/agb.firm"
 		fi
 	elif [ -f "$backup" ]; then
+		bsz=$(wc -c < "$backup" 2>/dev/null | tr -dc 0-9)
 		if mv "$backup" "$active" 2>/dev/null; then
 			rm -f "$marker"
 			sync
-			echo "[3ds-wifi] restored previous /luma/agb.firm from backup" > /dev/console
+			log_agb "restored previous /luma/agb.firm from backup (${bsz:-?} B)"
 		fi
 	else
 		rm -f "$marker"
@@ -76,6 +103,12 @@ start() {
 	mkdir -p $dir
 	echo $dir > $STATE/logdir
 	echo "$dir" > $SDL/logs/latest.txt
+	[ -n "$AGB_CLEANUP_MSG" ] && printf '%s' "$AGB_CLEANUP_MSG" > "$dir/agb_cleanup.log"
+	[ -f "$SDL/boot_trace.txt" ] && tr -s ' ' < "$SDL/boot_trace.txt" > "$dir/boot_trace.txt" 2>/dev/null
+	# Clear the loader's green boot-handoff notification LED if MCU LED driver is bound.
+	for led in /sys/class/leds/*3dsmcu*/brightness; do
+		[ -w "$led" ] && echo 0 > "$led" 2>/dev/null
+	done
 	# full kernel log so far + everything that follows (non-destructive)
 	cat /dev/kmsg > $dir/kmsg.log 2>/dev/null &
 	echo $! > $STATE/kmsg.pid

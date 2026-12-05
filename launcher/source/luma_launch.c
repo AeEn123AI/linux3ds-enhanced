@@ -14,6 +14,7 @@
 #include "luma_launch.h"
 #include "crypto_util.h"
 #include "sd_install.h"
+#include "settings.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -530,6 +531,19 @@ bool l3ds_launch_linux_seamless(bool is_new3ds,
 	aptSetHomeAllowed(false);
 	aptSetSleepAllowed(false);
 
+	/* Log any pre-existing /luma/agb.firm before backing it up / replacing it. */
+	{
+		char act[280];
+		struct stat ast;
+		snprintf(act, sizeof(act), "%s/" WRAPPER_ACTIVE_NAME, luma_dir);
+		if (stat(act, &ast) == 0 && S_ISREG(ast.st_mode)) {
+			l3ds_launcher_log(linux_dir,
+					  "launch: existing agb.firm size=%lu ours=%d",
+					  (unsigned long)ast.st_size,
+					  l3ds_wrapper_is_ours(act) ? 1 : 0);
+		}
+	}
+
 	L3dsWrapperTx tx;
 	if (l3ds_wrapper_install(luma_dir, linux_dir, wrapper_romfs_path,
 				 &tx, err, err_cap) != 0) {
@@ -537,6 +551,36 @@ bool l3ds_launch_linux_seamless(bool is_new3ds,
 		aptSetSleepAllowed(true);
 		aptSetHomeAllowed(true);
 		return false;
+	}
+
+	/* Pre-allocate the single-sector (512 B) magic-guarded SD breadcrumb file
+	 * so firm_linux_loader can record boot stages & ARM11 registers without
+	 * enabling FatFs write code (_FS_READONLY=1 stays on). */
+	{
+		struct stat wst;
+		unsigned long wsz = (stat(tx.active_path, &wst) == 0) ? (unsigned long)wst.st_size : 0UL;
+		char tpath[280];
+		char tsec[512];
+		memset(tsec, ' ', sizeof(tsec));
+		int tl = snprintf(tsec, sizeof(tsec) - 1u,
+				  "L3DS-TRACE-V1:stage=00_PRE_FIRMLAUNCH n3ds=%d luma=%s "
+				  "agb_sz=%lu sha=%.16s bak=%d\n",
+				  is_new3ds ? 1 : 0,
+				  st.matched_tag ? st.matched_tag : "?",
+				  wsz, tx.wrapper_sha256,
+				  tx.backed_up_existing ? 1 : 0);
+		if (tl > 0 && (size_t)tl < sizeof(tsec) - 1u)
+			tsec[tl] = ' ';
+		tsec[sizeof(tsec) - 1u] = '\n';
+		snprintf(tpath, sizeof(tpath), "%s/boot_trace.txt", linux_dir);
+		(void)l3ds_write_file_atomic(tpath, tsec, sizeof(tsec), NULL, 0);
+
+		l3ds_launcher_log(linux_dir,
+				  "launch: installed agb.firm size=%lu sha=%.16s backup=%d; "
+				  "calling PMAPP_LaunchFIRMSetParams(0x%08X)",
+				  wsz, tx.wrapper_sha256,
+				  tx.backed_up_existing ? 1 : 0,
+				  (unsigned)L3DS_AGB_FIRM_TID_LOW);
 	}
 
 	res = PMAPP_LaunchFIRMSetParams(L3DS_AGB_FIRM_TID_LOW,

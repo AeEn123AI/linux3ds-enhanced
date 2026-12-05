@@ -232,14 +232,27 @@ switches tabs, **START** boots, **B** exits):
    flush + warm reboot right back into Horizon, **`bye`** for clean power-off,
    or hold **POWER** (logs sync every 2 seconds).
 
-**If it hangs, panics, or the screens stay dark after firmlaunch:** wait ~2–3
-minutes (so SD logs flush if Linux booted with dark backlights), take a photo
-of the top screen if text is visible, then hold **POWER** for 5 seconds. Power
-on normally back to HOME and open **Linux** (it auto-restores `/luma/agb.firm`
-on startup and lets you read the new log under *Tools → View Last Boot Log*).
-If firmlaunch itself shows a Luma error or dark screen with no new log folder,
-try the `START+POWER` -> `linux3ds_wifi` fallback so we know whether the issue
-is firmlaunch or Linux itself.
+**If it hangs, panics, or the screens stay dark after firmlaunch:** watch the
+3DS **notification LED** (right hinge) for early loader sign-of-life:
+
+| LED color | Loader stage |
+|---|---|
+| Off (no flash) | Failed before `firm_linux_loader` ARM9 entry (Luma/wrapper stage) |
+| **Blue** | ARM9 entered; waiting for ARM11 GIC/SMP/L2C/LCD init |
+| **Cyan** | ARM11 ready (`SYNC_FB_RDY`); I2C LCD + backlight init finished |
+| **Magenta** | ARM11 timed out (~4 s); ARM9 still mounts SD to log `ERR_A11_TIMEOUT` |
+| **Yellow** | SD mounted; reading `zImage` / DTB / `initramfs` / `arm9linuxfw` |
+| **Green** | Handoff to Linux (`06_HANDOFF_LINUX`); cleared once `S05sd` runs |
+| **Red** | Loader file/SD error (details saved in `/linux/boot_trace.txt`) |
+
+Wait ~2–3 minutes (so SD logs flush if Linux booted with dark backlights), take
+a photo of the top screen if text is visible, then hold **POWER** for 5 seconds.
+Power on normally back to HOME and open **Linux** (it auto-restores or removes
+`/luma/agb.firm` on startup, logs the last `/linux/boot_trace.txt` line into
+`/linux/logs/launcher.log`, and lets you read logs under *Tools → View Last Boot
+Log*). If firmlaunch itself shows a Luma error or dark screen with no new log
+folder, try `START+POWER` -> `linux3ds_wifi` and send both
+`/linux/logs/launcher.log` and `/linux/boot_trace.txt`.
 
 ---
 
@@ -299,6 +312,8 @@ Last Boot Log*), or copy them over FTP / PC:
 | `kmsg.log` | full kernel log incl. `ath6kl` / SDIO debug output |
 | `wpa_supplicant.log` | `wpa_supplicant` debug output (no keys/passwords) |
 | `monitor.log` | once-a-minute link status after the test completes |
+| `agb_cleanup.log` | `/luma/agb.firm` backup-restore / cleanup outcome on boot |
+| `boot_trace.txt` | snapshot of ARM9 loader's 512-byte `/linux/boot_trace.txt` breadcrumb |
 | `../launcher.log` | redacted setup/launch diagnostics from the CIA launcher |
 
 | `summary.txt` key | good | if not |

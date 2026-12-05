@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 void l3ds_settings_defaults(L3dsSettings *s)
 {
@@ -492,6 +493,10 @@ void l3ds_launcher_log(const char *sd_linux_dir, const char *fmt, ...)
 	FILE *f = fopen(path, "ab");
 	if (f) {
 		fprintf(f, "%s\n", clean);
+		fflush(f);
+		int fd = fileno(f);
+		if (fd >= 0)
+			(void)fsync(fd);
 		fclose(f);
 	}
 }

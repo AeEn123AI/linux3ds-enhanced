@@ -1,0 +1,972 @@
+From 1c0aec3e1abd08eb9e3c7b3fcdc61413a435d889 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <alfiesfuntime@gmail.com>
+Date: Sat, 5 Dec 2026 16:00:32 +0000
+Subject: [PATCH] Support AGB_FIRM firmlaunch: GIC/L2C/SMP fixes, LCD init, MCU
+ LED stages, SD-only trace
+
+---
+ arm11/source/smp.c         | 223 ++++++++++++++++++++++++++++++++++++-
+ arm11/source/start.S       |  31 +++++-
+ arm9/include/fatfs/sdmmc.h |   2 +-
+ arm9/include/fs.h          |   2 +
+ arm9/include/i2c.h         |   9 +-
+ arm9/source/fatfs/sdmmc.c  |  41 +++++++
+ arm9/source/fs.c           |  47 ++++++++
+ arm9/source/i2c.c          |  33 ++++++
+ arm9/source/main.c         | 139 +++++++++++++++++++++++
+ arm9/source/start.S        |  18 +--
+ common/gic.h               |  41 ++++---
+ common/linux_config.h      |  33 +++++-
+ 12 files changed, 578 insertions(+), 41 deletions(-)
+
+diff --git a/arm11/source/smp.c b/arm11/source/smp.c
+index f61a140..733ac38 100644
+--- a/arm11/source/smp.c
++++ b/arm11/source/smp.c
+@@ -5,6 +5,57 @@
+ #include "pdn.h"
+ #include "scu.h"
+ 
++#define L2C_CTRL_REG       (*(volatile uint32_t *)0x17E10100)
++#define L2C_CACHE_SYNC_REG (*(volatile uint32_t *)0x17E10730)
++#define L2C_CLEAN_WAY_REG  (*(volatile uint32_t *)0x17E107BC)
++#define PDN_GPU_CNT_REG    (*(volatile uint32_t *)0x10141200)
++#define LCD_ABL_MODE_REG   (*(volatile uint32_t *)0x1020200C)
++#define LCD_ENABLE_REG     (*(volatile uint32_t *)0x10202014)
++#define LCD_TOP_FILL_REG   (*(volatile uint32_t *)0x10202204)
++#define LCD_TOP_BL_REG     (*(volatile uint32_t *)0x10202240)
++#define LCD_TOP_PWM_REG    (*(volatile uint32_t *)0x10202244)
++#define LCD_BOT_FILL_REG   (*(volatile uint32_t *)0x10202A04)
++#define LCD_BOT_BL_REG     (*(volatile uint32_t *)0x10202A40)
++#define LCD_BOT_PWM_REG    (*(volatile uint32_t *)0x10202A44)
++
++static inline volatile struct fll_boot_diag *diag_ptr(void)
++{
++	return (volatile struct fll_boot_diag *)DIAG_ADDR;
++}
++
++static inline void dsb(void)
++{
++	asm volatile("mcr p15, 0, %0, c7, c10, 4" :: "r"(0) : "memory");
++}
++
++void a11_set_stage(uint32_t stage)
++{
++	diag_ptr()->a11_stage = stage;
++	dsb();
++}
++
++void a11_diag_init(void)
++{
++	volatile struct fll_boot_diag *d = diag_ptr();
++	d->magic = DIAG_MAGIC;
++	d->a11_stage = 1;
++	d->socmode_in = (uint16_t)get_pdn_lgr_socmode();
++	d->lgr_cnt_in = *(volatile uint16_t *)PDN_LGR_CNT;
++	d->cpu_cnt_in = *(volatile uint32_t *)PDN_LGR_CPU_CNT;
++	d->gic_dist_in = *(volatile uint32_t *)GIC_DIST_CTRL;
++	d->gic_cpu_in = *(volatile uint32_t *)GIC_CPU_CTRL;
++	d->gic_pmr_in = *(volatile uint32_t *)GIC_CPU_PRIMASK;
++	d->l2c_ctrl_in = (is_lgr() && (d->lgr_cnt_in & 0x100u)) ? L2C_CTRL_REG : 0u;
++	d->gpu_cnt_in = PDN_GPU_CNT_REG;
++	d->lcd_en_in = LCD_ENABLE_REG;
++	d->top_fill_in = LCD_TOP_FILL_REG;
++	d->bot_fill_in = LCD_BOT_FILL_REG;
++	d->did_screen_init = 0;
++	d->core23_flags = 0;
++	d->socmode_out = d->socmode_in;
++	dsb();
++}
++
+ static void enable_irqs(void)
+ {
+ 	gic_enable_control();
+@@ -15,9 +66,26 @@ static void enable_irqs(void)
+ 	gic_enable_interrupt(88);
+ }
+ 
++static void disable_l2c_if_enabled(void)
++{
++	if (!(*(volatile uint16_t *)PDN_LGR_CNT & 0x100u))
++		return;
++	if (L2C_CTRL_REG & 1u) {
++		unsigned int lim = 2000000u;
++		L2C_CLEAN_WAY_REG = 0xFFu;
++		while ((L2C_CLEAN_WAY_REG & 0xFFu) && --lim)
++			;
++		L2C_CACHE_SYNC_REG = 0;
++		dsb();
++		L2C_CTRL_REG = 0;
++		dsb();
++	}
++}
++
+ static void enable_fcram_l2(void)
+ {
+-	set_pdn_lgr_cnt(0x01 | (is_lgr2() ? 0x000 : 0));
++	disable_l2c_if_enabled();
++	set_pdn_lgr_cnt(0x01);
+ }
+ 
+ static void wait_cycles(unsigned short cycles)
+@@ -36,16 +104,19 @@ static void set_clock(short socmode)
+ 	if ((get_pdn_lgr_socmode() & 7) == socmode)
+ 		return;
+ 
++	gic_clear_interrupt(88);
+ 	set_pdn_lgr_socmode(socmode);
+ 
+-	// Loop until the ACK bit is set.
++	/* WFI triggers the PDN clock transition; IRQ 88 wakes Core 0 once done. */
+ 	do {
+ 		wfi();
+ 	} while (!(get_pdn_lgr_socmode() & (1 << 15)));
+ 
+-	// Write it back to ACK.
++	/* Acknowledge SOCMODE transition and clear IRQ 88. */
+ 	set_pdn_lgr_socmode(get_pdn_lgr_socmode());
+ 	gic_clear_interrupt(88);
++	diag_ptr()->socmode_out = (uint16_t)get_pdn_lgr_socmode();
++	dsb();
+ }
+ 
+ static void upclock(void) { set_clock(is_lgr2() ? 0x05 : 0x03); }
+@@ -68,7 +139,7 @@ static void core23_entry(void)
+ 	unsigned int ack, core;
+ 
+ 	cpsid_aif();
+-	gic_enable_control();
++	gic_enable_cpu();
+ 
+ 	core = cpuid();
+ 	set_pdn_lgr_cpu_cnt(core == 3 ? 3 : 2, 0x01);
+@@ -84,32 +155,172 @@ static void core23_entry(void)
+ 
+ static void setup_overlays(void)
+ {
++	volatile struct fll_boot_diag *d = diag_ptr();
++
++	/* If Horizon firmlaunch left cores 2/3 out of reset, place them back
++	 * in reset so boot11 overlay catches them cleanly on release. */
++	for (int c = 2; c <= 3; c++) {
++		if (get_pdn_lgr_cpu_cnt(c) & 0x10) {
++			unsigned int rlim = 1000000u;
++			d->core23_flags |= (1u << (c + 2));
++			set_pdn_lgr_cpu_cnt(c, 0);
++			while ((get_pdn_lgr_cpu_cnt(c) & 0x10) && --rlim)
++				;
++		}
++	}
++
+ 	bootrom_overlay_enable();
+ 	set_bootrom_overlay_start(core23_entry);
+ 	if (!(get_pdn_lgr_cpu_cnt(2) & 0x10))
+ 		set_pdn_lgr_cpu_cnt(2, 0x02 | 0x01);
+ 	if (!(get_pdn_lgr_cpu_cnt(3) & 0x10))
+ 		set_pdn_lgr_cpu_cnt(3, 0x02 | 0x01);
+-	while ((get_pdn_lgr_cpu_cnt(2) & (0x10 | 0x02)) != 0x10);
+-	while ((get_pdn_lgr_cpu_cnt(3) & (0x10 | 0x02)) != 0x10);
++
++	unsigned int lim2 = 8000000u;
++	while ((get_pdn_lgr_cpu_cnt(2) & (0x10 | 0x02)) != 0x10 && --lim2)
++		;
++	if (!lim2)
++		d->core23_flags |= 1u;
++
++	unsigned int lim3 = 8000000u;
++	while ((get_pdn_lgr_cpu_cnt(3) & (0x10 | 0x02)) != 0x10 && --lim3)
++		;
++	if (!lim3)
++		d->core23_flags |= 2u;
++
+ 	bootrom_overlay_disable();
++	dsb();
+ }
+ 
+ static void online_cores23(void)
+ {
++	a11_set_stage(4);
+ 	downclock();
++	a11_set_stage(5);
+ 	setup_overlays();
++	a11_set_stage(6);
+ 	scu_set_cpu_stat(scu_get_cpu_stat() & 0x0F);
+ 	upclock();
++	a11_set_stage(7);
+ 	gic_send_swi(2, 2);
+ 	gic_send_swi(3, 3);
+ }
+ 
+ void enable_cores23(void)
+ {
++	/* Ensure GIC distributor + CPU interface + priority mask are open on
++	 * both O3DS and N3DS so Core 1 SGI and N3DS IRQ 88 wake from WFI after
++	 * a Horizon NATIVE_FIRM firmlaunch. */
++	gic_enable_control();
++	a11_set_stage(2);
++
+ 	if (!is_lgr())
+ 		return;
+ 
++	a11_set_stage(3);
+ 	set_socmode();
+ 	online_cores23();
+ }
++
++/* Re-initialize GPU clocks, LCD PWM/brightness, and base PDC0/PDC1 timing +
++ * color LUT registers when booting via Horizon firmlaunch (where Luma3DS does
++ * not run initScreens(), and NATIVE_FIRM enables forced-black LCD fill).
++ * Register values match Luma3DS v13.4 arm11/source/main.c initScreens(). */
++void a11_init_pdc_if_needed(void)
++{
++	volatile struct fll_boot_diag *d = diag_ptr();
++
++	if (d->lcd_en_in == 0 ||
++	    (d->top_fill_in & 0x01000000u) != 0 ||
++	    (d->bot_fill_in & 0x01000000u) != 0 ||
++	    (d->gpu_cnt_in & 0x1007Fu) != 0x1007Fu) {
++		uint32_t top_bl = LCD_TOP_BL_REG;
++		uint32_t bot_bl = LCD_BOT_BL_REG;
++		if (top_bl == 0 || top_bl > 0xFFu)
++			top_bl = 0x5Fu;
++		if (bot_bl == 0 || bot_bl > 0xFFu)
++			bot_bl = 0x5Fu;
++
++		d->did_screen_init = 1;
++		PDN_GPU_CNT_REG = 0x1007Fu;
++		LCD_TOP_FILL_REG = 0x01000000u;
++		LCD_BOT_FILL_REG = 0x01000000u;
++
++		LCD_ENABLE_REG = 0x00000001u;
++		LCD_ABL_MODE_REG &= 0xFFFEFFFEu;
++		LCD_TOP_BL_REG = top_bl;
++		LCD_BOT_BL_REG = bot_bl;
++		LCD_TOP_PWM_REG = 0x1023Eu;
++		LCD_BOT_PWM_REG = 0x1023Eu;
++
++		/* Top screen (PDC0) base timings */
++		volatile uint32_t *p0 = (volatile uint32_t *)0x10400400;
++		p0[0x00 / 4] = 0x000001C2u;
++		p0[0x04 / 4] = 0x000000D1u;
++		p0[0x08 / 4] = 0x000001C1u;
++		p0[0x0C / 4] = 0x000001C1u;
++		p0[0x10 / 4] = 0x00000000u;
++		p0[0x14 / 4] = 0x000000CFu;
++		p0[0x18 / 4] = 0x000000D1u;
++		p0[0x1C / 4] = 0x01C501C1u;
++		p0[0x20 / 4] = 0x00010000u;
++		p0[0x24 / 4] = 0x0000019Du;
++		p0[0x28 / 4] = 0x00000002u;
++		p0[0x2C / 4] = 0x00000192u;
++		p0[0x30 / 4] = 0x00000192u;
++		p0[0x34 / 4] = 0x00000192u;
++		p0[0x38 / 4] = 0x00000001u;
++		p0[0x3C / 4] = 0x00000002u;
++		p0[0x40 / 4] = 0x01960192u;
++		p0[0x44 / 4] = 0x00000000u;
++		p0[0x48 / 4] = 0x00000000u;
++		p0[0x5C / 4] = 0x00F00190u;
++		p0[0x60 / 4] = 0x01C100D1u;
++		p0[0x64 / 4] = 0x01920002u;
++		p0[0x74 / 4] = 0x00010501u;
++		p0[0x9C / 4] = 0x00000000u;
++		p0[0x80 / 4] = 0;
++		for (uint32_t i = 0; i < 256u; i++)
++			p0[0x84 / 4] = 0x00010101u * i;
++
++		/* Bottom screen (PDC1) base timings (BGR8 320x240) */
++		volatile uint32_t *p1 = (volatile uint32_t *)0x10400500;
++		p1[0x00 / 4] = 0x000001C2u;
++		p1[0x04 / 4] = 0x000000D1u;
++		p1[0x08 / 4] = 0x000001C1u;
++		p1[0x0C / 4] = 0x000001C1u;
++		p1[0x10 / 4] = 0x000000CDu;
++		p1[0x14 / 4] = 0x000000CFu;
++		p1[0x18 / 4] = 0x000000D1u;
++		p1[0x1C / 4] = 0x01C501C1u;
++		p1[0x20 / 4] = 0x00010000u;
++		p1[0x24 / 4] = 0x0000019Du;
++		p1[0x28 / 4] = 0x00000052u;
++		p1[0x2C / 4] = 0x00000192u;
++		p1[0x30 / 4] = 0x00000192u;
++		p1[0x34 / 4] = 0x0000004Fu;
++		p1[0x38 / 4] = 0x00000050u;
++		p1[0x3C / 4] = 0x00000052u;
++		p1[0x40 / 4] = 0x01980194u;
++		p1[0x44 / 4] = 0x00000000u;
++		p1[0x48 / 4] = 0x00000011u;
++		p1[0x5C / 4] = 0x00F00140u;
++		p1[0x60 / 4] = 0x01C100D1u;
++		p1[0x64 / 4] = 0x01920052u;
++		p1[0x70 / 4] = 0x00080301u;
++		p1[0x74 / 4] = 0x00010501u;
++		p1[0x90 / 4] = 0x000002D0u;
++		p1[0x9C / 4] = 0x00000000u;
++		p1[0x80 / 4] = 0;
++		for (uint32_t i = 0; i < 256u; i++)
++			p1[0x84 / 4] = 0x00010101u * i;
++	}
++	dsb();
++}
++
++void a11_clear_lcd_fill(void)
++{
++	LCD_TOP_FILL_REG = 0x00000000u;
++	LCD_BOT_FILL_REG = 0x00000000u;
++	dsb();
++}
+diff --git a/arm11/source/start.S b/arm11/source/start.S
+index aa7b4b4..f68114c 100644
+--- a/arm11/source/start.S
++++ b/arm11/source/start.S
+@@ -63,6 +63,7 @@ _start:
+ 	sub r2, r2, r0
+ 	bl memset
+ 
++	bl a11_diag_init
+ 	bl enable_cores23
+ 
+ 	@ Trigger CPU1
+@@ -74,6 +75,12 @@ _start:
+ 	ldr r4, =((2 << 16) | 1)
+ 	str r4, [r3]
+ 
++	mov r0, #8
++	bl a11_set_stage
++
++	@ Init base PDC0/PDC1/LCD registers if booting from Horizon firmlaunch
++	bl a11_init_pdc_if_needed
++
+ 	@@@@@ Map Framebuffers @@@@@
+ 
+ 	@@@ Zero framebuffer region @@@
+@@ -148,23 +155,39 @@ _start:
+ 	ldr r1, =FB_BOT_2
+ 	str r1, [r0, #(LCD_FB_A_ADDR_OFFSET + 4)]
+ 
+-	@ Select framebuffer 0
++	@ Select framebuffer 0 and ensure BGR8 320x240 format/stride
+ 	mov r1, #0
+ 	str r1, [r0, #LCD_FB_SELECT_OFFSET]
+-	
++	ldr r1, =0x80301
++	str r1, [r0, #LCD_FB_FORMAT_OFFSET]
++	ldr r1, =0x2D0
++	str r1, [r0, #LCD_FB_STRIDE_OFFSET]
++
++	@ Unset Horizon NATIVE_FIRM forced-black LCD fill regs
++	bl a11_clear_lcd_fill
++
++	mov r0, #9
++	bl a11_set_stage
++
+ 	ldr r0, =SYNC_ADDR
+-	mov r1, #SYNC_FB_RDY
++	ldr r1, =SYNC_FB_RDY
+ 	str r1, [r0]
++	mov r0, #0
++	mcr p15, 0, r0, c7, c10, 4
+ 
+ 	@@@@@ Jump to the kernel @@@@@
+ 	
+ 	@ Wait until ARM9 tells Linux address...
+ 	ldr r0, =SYNC_ADDR
++	ldr r2, =SYNC_BOOT_RDY
+ wait_arm9:
+ 	ldr r1, [r0]
+-	cmp r1, #SYNC_BOOT_RDY
++	cmp r1, r2
+ 	bne wait_arm9
+ 
++	mov r0, #10
++	bl a11_set_stage
++
+ 	@ Setup the registers before
+ 	@ jumping to the kernel entry
+ 	mov r0, #0
+diff --git a/arm9/include/fatfs/sdmmc.h b/arm9/include/fatfs/sdmmc.h
+index 9f5e3de..45e6616 100644
+--- a/arm9/include/fatfs/sdmmc.h
++++ b/arm9/include/fatfs/sdmmc.h
+@@ -101,7 +101,7 @@ extern "C" {
+ 	int sdmmc_shutdown();
+ 	int sdmmc_sdcard_readsector(uint32_t sector_no, uint8_t *out);
+ 	int sdmmc_sdcard_readsectors(uint32_t sector_no, uint32_t numsectors, uint8_t *out);
+-	int sdmmc_sdcard_writesector(uint32_t sector_no, const uint8_t *in);
++	int sdmmc_sdcard_write_trace_sector(uint32_t sector_no, uint32_t min_sector, const uint8_t in[512]);
+ 
+ 
+ 	int sdmmc_get_cid(bool isNand, uint32_t *info);
+diff --git a/arm9/include/fs.h b/arm9/include/fs.h
+index a4a674f..740745c 100644
+--- a/arm9/include/fs.h
++++ b/arm9/include/fs.h
+@@ -10,3 +10,5 @@ bool FileOpen(const char* path);
+ size_t FileRead(void* buf, size_t size, size_t foffset);
+ size_t FileGetSize();
+ void FileClose();
++void TraceInit();
++void TraceWrite(const char* text);
+diff --git a/arm9/include/i2c.h b/arm9/include/i2c.h
+index f047c17..100aa30 100644
+--- a/arm9/include/i2c.h
++++ b/arm9/include/i2c.h
+@@ -11,9 +11,11 @@
+ #define I2C_REG_CNTEX 2
+ #define I2C_REG_SCL   4
+ 
+-#define I2C_DEV_MCU  3
+-#define I2C_DEV_GYRO 10
+-#define I2C_DEV_IR   13
++#define I2C_DEV_MCU     3
++#define I2C_DEV_LCD_TOP 5
++#define I2C_DEV_LCD_BOT 6
++#define I2C_DEV_GYRO    10
++#define I2C_DEV_IR      13
+ 
+ u8 i2cGetDeviceBusId(u8 device_id);
+ u8 i2cGetDeviceRegAddr(u8 device_id);
+@@ -33,3 +35,4 @@ u8 i2cReadRegister(u8 dev_id, u8 reg);
+ bool i2cWriteRegister(u8 dev_id, u8 reg, u8 data);
+ 
+ bool i2cReadRegisterBuffer(unsigned int dev_id, int reg, u8* buffer, size_t buf_size);
++bool i2cWriteRegisterBuffer(u8 dev_id, u8 reg, const u8* buffer, size_t buf_size);
+diff --git a/arm9/source/fatfs/sdmmc.c b/arm9/source/fatfs/sdmmc.c
+index 5ee688e..becd764 100644
+--- a/arm9/source/fatfs/sdmmc.c
++++ b/arm9/source/fatfs/sdmmc.c
+@@ -243,6 +243,47 @@ int NO_INLINE sdmmc_sdcard_readsectors(uint32_t sector_no, uint32_t numsectors,
+ 	return geterror(&handelSD);
+ }
+ 
++/*
++ * NAND-SAFE SD-ONLY single-sector diagnostic breadcrumb writer.
++ *
++ * Refuses to touch anything unless:
++ *  - target is handelSD (devicenumber == 0; eMMC/NAND has NO write function)
++ *  - sector_no is >= FAT data area start (min_sector > 0; never MBR/VBR/FAT)
++ *  - both the existing on-card sector AND the incoming 512-byte buffer begin
++ *    with the exact 14-byte magic "L3DS-TRACE-V1:" (only our pre-allocated
++ *    /linux/boot_trace.txt file created by the launcher).
++ */
++int NO_INLINE sdmmc_sdcard_write_trace_sector(uint32_t sector_no, uint32_t min_sector, const uint8_t in[512])
++{
++	static const char magic[14] = "L3DS-TRACE-V1:";
++	uint8_t cur[512];
++
++	if (!in || handelSD.devicenumber != 0 || sector_no == 0 ||
++	    min_sector == 0 || sector_no < min_sector)
++		return -1;
++	if (memcmp(in, magic, sizeof(magic)) != 0)
++		return -1;
++	if (sdmmc_sdcard_readsectors(sector_no, 1, cur) != 0)
++		return -1;
++	if (memcmp(cur, magic, sizeof(magic)) != 0)
++		return -1;
++
++	uint32_t addr = (handelSD.isSDHC == 0) ? (sector_no << 9) : sector_no;
++	inittarget(&handelSD);
++	sdmmc_write16(REG_SDSTOP, 0x100);
++#ifdef DATA32_SUPPORT
++	sdmmc_write16(REG_SDBLKCOUNT32, 1);
++	sdmmc_write16(REG_SDBLKLEN32, 0x200);
++#endif
++	sdmmc_write16(REG_SDBLKCOUNT, 1);
++	handelSD.rData = NULL;
++	handelSD.tData = in;
++	handelSD.size = 512;
++	sdmmc_send_command(&handelSD, 0x52C19, addr);
++	handelSD.tData = NULL;
++	return geterror(&handelSD);
++}
++
+ 
+ 
+ 
+diff --git a/arm9/source/fs.c b/arm9/source/fs.c
+index cd64be4..8e65dbc 100644
+--- a/arm9/source/fs.c
++++ b/arm9/source/fs.c
+@@ -10,21 +10,68 @@
+ #include "fs.h"
+ #include "draw.h"
+ 
++#include <string.h>
+ #include "fatfs/ff.h"
++#include "fatfs/sdmmc.h"
+ 
+ static FATFS fs;
+ static FIL file;
++static u32 trace_lba = 0;
++static u32 trace_db = 0;
+ 
+ bool InitFS()
+ {
++    trace_lba = 0;
++    trace_db = 0;
+     return f_mount(&fs, "0:", 1) == FR_OK;
+ }
+ 
+ void DeinitFS()
+ {
++    trace_lba = 0;
++    trace_db = 0;
+     f_mount(NULL, "0:", 1);
+ }
+ 
++void TraceInit()
++{
++    static const char magic[14] = "L3DS-TRACE-V1:";
++    u8 head[16];
++    UINT got = 0;
++
++    trace_lba = 0;
++    trace_db = 0;
++    if (f_open(&file, "linux/boot_trace.txt", FA_READ | FA_OPEN_EXISTING) != FR_OK)
++        return;
++    if (f_size(&file) == 512 && file.obj.sclust >= 2 &&
++        fs.csize >= 1 && fs.database > 0 &&
++        f_read(&file, head, sizeof(magic), &got) == FR_OK &&
++        got == sizeof(magic) &&
++        memcmp(head, magic, sizeof(magic)) == 0) {
++        trace_lba = (u32)(fs.database + (file.obj.sclust - 2u) * (u32)fs.csize);
++        trace_db = (u32)fs.database;
++    }
++    f_close(&file);
++}
++
++void TraceWrite(const char* text)
++{
++    static const char magic[14] = "L3DS-TRACE-V1:";
++    u8 sec[512];
++    size_t n;
++
++    if (!trace_lba || !trace_db || !text)
++        return;
++    memset(sec, ' ', sizeof(sec));
++    memcpy(sec, magic, sizeof(magic));
++    n = strlen(text);
++    if (n > sizeof(sec) - sizeof(magic) - 1u)
++        n = sizeof(sec) - sizeof(magic) - 1u;
++    memcpy(sec + sizeof(magic), text, n);
++    sec[sizeof(sec) - 1u] = '\n';
++    (void)sdmmc_sdcard_write_trace_sector(trace_lba, trace_db, sec);
++}
++
+ bool FileExists(const char* path)
+ {
+     FILINFO fno;
+diff --git a/arm9/source/i2c.c b/arm9/source/i2c.c
+index dd9d95e..d742c9e 100644
+--- a/arm9/source/i2c.c
++++ b/arm9/source/i2c.c
+@@ -159,3 +159,36 @@ bool i2cWriteRegister(u8 dev_id, u8 reg, u8 data)
+ 
+ 	return false;
+ }
++
++bool i2cWriteRegisterBuffer(u8 dev_id, u8 reg, const u8 *buffer, size_t buf_size)
++{
++	if (!buffer || buf_size == 0)
++		return false;
++	u8 bus_id = i2cGetDeviceBusId(dev_id);
++	u8 dev_addr = i2cGetDeviceRegAddr(dev_id);
++
++	for (int attempt = 0; attempt < 8; attempt++) {
++		if (i2cSelectDevice(bus_id, dev_addr) && i2cSelectRegister(bus_id, reg)) {
++			bool ok = true;
++			for (size_t i = 0; i + 1 < buf_size; i++) {
++				i2cWaitBusy(bus_id);
++				*i2cGetDataReg(bus_id) = buffer[i];
++				*i2cGetCntReg(bus_id) = 0xC0;
++				if (!i2cGetResult(bus_id)) {
++					ok = false;
++					break;
++				}
++			}
++			if (ok) {
++				i2cWaitBusy(bus_id);
++				*i2cGetDataReg(bus_id) = buffer[buf_size - 1];
++				*i2cGetCntReg(bus_id) = 0xC1;
++				if (i2cGetResult(bus_id))
++					return true;
++			}
++		}
++		*i2cGetCntReg(bus_id) = 0xC5;
++		i2cWaitBusy(bus_id);
++	}
++	return false;
++}
+diff --git a/arm9/source/main.c b/arm9/source/main.c
+index 6bf514c..f37a9fe 100644
+--- a/arm9/source/main.c
++++ b/arm9/source/main.c
+@@ -1,3 +1,6 @@
++#include <stdio.h>
++#include <string.h>
++
+ #include "arm.h"
+ #include "cache.h"
+ #include "cfg11.h"
+@@ -9,6 +12,91 @@
+ #include "linux_config.h"
+ #include "fatfs/sdmmc.h"
+ 
++extern void waitcycles(uint32_t val);
++
++static void wait_ms(uint32_t ms)
++{
++	while (ms--)
++		waitcycles(20000u);
++}
++
++/* MCU RGB notification LED (I2C_DEV_MCU reg 0x2D, 100-byte pattern block).
++ * Works even when both LCD backlights are powered off. */
++static void mcu_set_led(u8 r, u8 g, u8 b)
++{
++	u8 pat[100];
++	pat[0] = 0; /* delay */
++	pat[1] = 0; /* smoothing */
++	pat[2] = 0; /* loop_delay */
++	pat[3] = 0; /* reserved */
++	memset(pat + 4, r, 32);
++	memset(pat + 36, g, 32);
++	memset(pat + 68, b, 32);
++	(void)i2cWriteRegisterBuffer(I2C_DEV_MCU, 0x2D, pat, sizeof(pat));
++}
++
++/* Power on LCD panel controllers and backlights (matches Luma3DS v13.4
++ * arm9/source/screen.c:118-138). Used on firmlaunch (argc == 0) or when
++ * ARM11 detected that screens were uninitialized / forced black. */
++static void power_on_screens(void)
++{
++	i2cWriteRegister(I2C_DEV_LCD_TOP, 0xFE, 0xAA);
++	i2cWriteRegister(I2C_DEV_LCD_BOT, 0xFE, 0xAA);
++	wait_ms(5);
++
++	i2cWriteRegister(I2C_DEV_LCD_TOP, 0x01, 0x10);
++	i2cWriteRegister(I2C_DEV_LCD_BOT, 0x01, 0x10);
++	wait_ms(5);
++
++	i2cWriteRegister(I2C_DEV_LCD_TOP, 0x60, 0x00);
++	i2cWriteRegister(I2C_DEV_LCD_BOT, 0x60, 0x00);
++	wait_ms(5);
++
++	/* LCD panel bias voltage on */
++	i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x02);
++	wait_ms(50);
++
++	/* Top + bottom backlights on */
++	i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x28);
++	wait_ms(5);
++}
++
++static void write_trace_stage(const char *stage, int argc, bool a11_ok)
++{
++	const volatile struct fll_boot_diag *d =
++		(const volatile struct fll_boot_diag *)DIAG_ADDR;
++	char buf[480];
++	if (d->magic == DIAG_MAGIC) {
++		snprintf(buf, sizeof(buf),
++			 "stage=%s argc=%d a11_ok=%d a11_st=%lu c23=%lX "
++			 "soc=%lX->%lX lgr=%lX cpu=%lX l2c=%lX "
++			 "gic=%lX/%lX/%lX gpu=%lX lcd=%lX fill=%lX/%lX scr=%lu\n",
++			 stage, argc, a11_ok ? 1 : 0,
++			 (unsigned long)d->a11_stage,
++			 (unsigned long)d->core23_flags,
++			 (unsigned long)d->socmode_in,
++			 (unsigned long)d->socmode_out,
++			 (unsigned long)d->lgr_cnt_in,
++			 (unsigned long)d->cpu_cnt_in,
++			 (unsigned long)d->l2c_ctrl_in,
++			 (unsigned long)d->gic_dist_in,
++			 (unsigned long)d->gic_cpu_in,
++			 (unsigned long)d->gic_pmr_in,
++			 (unsigned long)d->gpu_cnt_in,
++			 (unsigned long)d->lcd_en_in,
++			 (unsigned long)d->top_fill_in,
++			 (unsigned long)d->bot_fill_in,
++			 (unsigned long)d->did_screen_init);
++	} else {
++		snprintf(buf, sizeof(buf),
++			 "stage=%s argc=%d a11_ok=%d diag_magic=%08lX sync=%08lX\n",
++			 stage, argc, a11_ok ? 1 : 0,
++			 (unsigned long)d->magic,
++			 (unsigned long)(*(const vu32 *)SYNC_ADDR));
++	}
++	TraceWrite(buf);
++}
++
+ __attribute__((noreturn))
+ static void mcu_poweroff()
+ {
+@@ -56,30 +144,73 @@ static int load_file(const char *filename, uint32_t addr)
+ int main(int argc, char *argv[])
+ {
+ 	const char *dtb_filename;
++	const volatile struct fll_boot_diag *d =
++		(const volatile struct fll_boot_diag *)DIAG_ADDR;
++	bool is_firmlaunch = (argc == 0);
++
++	/* Earliest visible sign of life (works even with dark screens):
++	 * BLUE = ARM9 trampoline succeeded and entered firm_linux_loader. */
++	mcu_set_led(0, 0, 96);
++
++	/* Wait for ARM11 screen/SMP init with bounded timeout (~4 s) so we can
++	 * still mount SD and record /linux/boot_trace.txt if ARM11 stalls. */
++	bool a11_ok = false;
++	for (uint32_t i = 0; i < 4000u; i++) {
++		if (*(vu32 *)SYNC_ADDR == SYNC_FB_RDY) {
++			a11_ok = true;
++			break;
++		}
++		wait_ms(1);
++	}
++
++	if (is_firmlaunch || (d->magic == DIAG_MAGIC && d->did_screen_init))
++		power_on_screens();
++
++	if (a11_ok)
++		mcu_set_led(0, 96, 96); /* CYAN = ARM11 ready + LCD powered */
++	else
++		mcu_set_led(96, 0, 96); /* MAGENTA = ARM11 timed out */
+ 
+ 	InitScreenFbs(argc, argv);
+ 	ClearScreenFull(true, true);
+ 	DebugClear();
+ 
+ 	Debug("-- FIRM Linux loader by xerpi --");
++	if (is_firmlaunch)
++		Debug("Boot mode: AGB_FIRM seamless firmlaunch");
+ 
+ 	if (InitFS()) {
++		TraceInit();
++		if (!a11_ok) {
++			write_trace_stage("ERR_A11_TIMEOUT", argc, false);
++			DebugColor(COLOR_RED, "ARM11 init timeout! st=%lu",
++				   d->magic == DIAG_MAGIC ? (unsigned long)d->a11_stage : 0UL);
++			DeinitFS();
++			wait_any_key_poweroff();
++		}
++		mcu_set_led(96, 80, 0); /* YELLOW = SD mounted, loading files */
++		write_trace_stage("01_ARM9_SD_OK", argc, true);
+ 		Debug("Initializing SD card... success");
+ 	} else {
++		mcu_set_led(128, 0, 0); /* RED = SD init failed */
+ 		Debug("Initializing SD card... failed");
+ 		wait_any_key_poweroff();
+ 	}
+ 
+ 	if (!load_file(LINUXIMAGE_FILENAME, ZIMAGE_ADDR)) {
++		write_trace_stage("ERR_ZIMAGE", argc, true);
+ 		Debug("Failed to load " LINUXIMAGE_FILENAME);
+ 		goto error;
+ 	}
++	write_trace_stage("02_ZIMAGE_OK", argc, true);
+ 
+ 	if (FileExists(INITRAMFS_FILENAME)) {
+ 		if (!load_file(INITRAMFS_FILENAME, INITRAMFS_ADDR)) {
++			write_trace_stage("ERR_INITRAMFS", argc, true);
+ 			Debug("Failed to load " INITRAMFS_FILENAME);
+ 			goto error;
+ 		}
++		write_trace_stage("03_INITRD_OK", argc, true);
+ 	}
+ 	else {
+ 		Debug("Note: initramfs file not present (" INITRAMFS_FILENAME ")");
+@@ -87,14 +218,21 @@ int main(int argc, char *argv[])
+ 
+ 	dtb_filename = is_lgr() ? KTR_DTB_FILENAME : CTR_DTB_FILENAME;
+ 	if (!load_file(dtb_filename, DTB_ADDR)) {
++		write_trace_stage("ERR_DTB", argc, true);
+ 		Debug("Failed to load %s", dtb_filename);
+ 		goto error;
+ 	}
++	write_trace_stage("04_DTB_OK", argc, true);
+ 
+ 	if (!load_file(ARM9LINUXFW_FILENAME, ARM9LINUXFW_ADDR)) {
++		write_trace_stage("ERR_A9FW", argc, true);
+ 		Debug("Failed to load arm9linuxfw");
+ 		goto error;
+ 	}
++	write_trace_stage("05_A9FW_OK", argc, true);
++
++	write_trace_stage("06_HANDOFF_LINUX", argc, true);
++	mcu_set_led(0, 96, 0); /* GREEN = handing off to Linux */
+ 
+ 	flushCaches();
+ 
+@@ -110,6 +248,7 @@ int main(int argc, char *argv[])
+ 	((void (*)(void))ARM9LINUXFW_ADDR)();
+ 
+ error:
++	mcu_set_led(128, 0, 0); /* RED = load error */
+ 	DeinitFS();
+ 	wait_any_key_poweroff();
+ }
+diff --git a/arm9/source/start.S b/arm9/source/start.S
+index 91517a1..709e100 100644
+--- a/arm9/source/start.S
++++ b/arm9/source/start.S
+@@ -61,15 +61,17 @@ _start:
+ 	ldr r0, =0x10000020
+ 	mov r1, #0x340
+ 	str r1, [r0]
+-	
+-	@ wait for arm11
+-	ldr r0, =SYNC_ADDR
+-wait_arm11:
+-	ldr r1, [r0]
+-	cmp r1, #SYNC_FB_RDY
+-	bne wait_arm11
+ 
+-	@@@ Jump to main @@@
++	@ Explicitly zero .bss (safe on firmlaunch where AGB wrapper fills SRAM)
++	ldr r0, =__bss_start
++	ldr r1, =__bss_end
++	mov r2, #0
++bss_zero_loop:
++	cmp r0, r1
++	strlo r2, [r0], #4
++	blo bss_zero_loop
++
++	@@@ Jump to main (sets early MCU LED and waits for ARM11 with timeout) @@@
+ 
+ 	mov r0, r9
+ 	mov r1, r10
+diff --git a/common/gic.h b/common/gic.h
+index 9b58b70..398846c 100644
+--- a/common/gic.h
++++ b/common/gic.h
+@@ -13,8 +13,10 @@
+  */
+ 
+ #define GIC_CPU_CTRL		(GIC_CPU_REGS_BASE + 0x00)
++#define GIC_CPU_PRIMASK		(GIC_CPU_REGS_BASE + 0x04)
+ #define GIC_CPU_INTACK		(GIC_CPU_REGS_BASE + 0x0C)
+ #define GIC_CPU_EOI		(GIC_CPU_REGS_BASE + 0x10)
++#define GIC_DIST_CTRL		(GIC_DIST_REGS_BASE + 0x00)
+ #define GIC_DIST_ENABLE_SET	(GIC_DIST_REGS_BASE + 0x100)
+ #define GIC_DIST_ENABLE_CLEAR	(GIC_DIST_REGS_BASE + 0x180)
+ #define GIC_DIST_PENDING_CLEAR	(GIC_DIST_REGS_BASE + 0x280)
+@@ -22,50 +24,57 @@
+ #define GIC_DIST_TARGET		(GIC_DIST_REGS_BASE + 0x800)
+ #define GIC_DIST_SOFTINT	(GIC_DIST_REGS_BASE + 0xF00)
+ 
+-#define BIT(n) (1 << (n))
++#define BIT(n) (1u << (n))
+ 
+ #ifndef __ASSEMBLER__
+ 
++static inline void gic_enable_cpu(void) {
++	*(volatile unsigned int*)GIC_CPU_PRIMASK = 0xF0;
++	*(volatile unsigned int*)GIC_CPU_CTRL = 1;
++}
++
+ static inline void gic_enable_control(void) {
+-	*(volatile int*)GIC_CPU_CTRL = 1;
++	*(volatile unsigned int*)GIC_DIST_CTRL = 1;
++	gic_enable_cpu();
+ }
+ 
+ static inline void gic_disable_all(void)
+ {
+-	volatile int *gic_enable_clear = (volatile int*)GIC_DIST_ENABLE_CLEAR;
+-	gic_enable_clear[0] = -1;
+-	gic_enable_clear[1] = -1;
+-	gic_enable_clear[2] = -1;
+-	gic_enable_clear[3] = -1;
++	volatile unsigned int *gic_enable_clear = (volatile unsigned int*)GIC_DIST_ENABLE_CLEAR;
++	gic_enable_clear[0] = 0xFFFFFFFFu;
++	gic_enable_clear[1] = 0xFFFFFFFFu;
++	gic_enable_clear[2] = 0xFFFFFFFFu;
++	gic_enable_clear[3] = 0xFFFFFFFFu;
+ }
+ 
+-static inline void gic_x_interrupt(volatile int* addr, int id)
++static inline void gic_x_interrupt(volatile unsigned int* addr, int id)
+ {
+-	addr[0] = BIT(id);
+-	addr[1] = BIT(id % 32);
+-	addr[2] = BIT(id % 32);
+-	addr[3] = BIT(id % 32);
++	addr[(unsigned int)id >> 5] = BIT((unsigned int)id & 31u);
+ }
+ 
+ static inline void gic_clear_interrupt(int id)
+ {
+-	gic_x_interrupt((volatile int*)GIC_DIST_PENDING_CLEAR, id);
++	gic_x_interrupt((volatile unsigned int*)GIC_DIST_PENDING_CLEAR, id);
+ }
+ 
+ static inline void gic_set_prio(int id, int prio)
+ {
+-	*(volatile int*)(GIC_DIST_PRI + id) = prio;
++	volatile unsigned int *reg = (volatile unsigned int *)(GIC_DIST_PRI + ((unsigned int)id & ~3u));
++	unsigned int shift = ((unsigned int)id & 3u) * 8u;
++	*reg = (*reg & ~(0xFFu << shift)) | (((unsigned int)prio & 0xFFu) << shift);
+ }
+ 
+ // https://developer.arm.com/documentation/ddi0360/f/mpcore-distributed-interrupt-controller/interrupt-distributor-registers/interrupt-cpu-targets-registers--0x800-0x8fc?lang=en
+ static inline void gic_set_target(int id, unsigned int core)
+ {
+-	*(volatile unsigned int*)(GIC_DIST_TARGET + id) = BIT(core);
++	volatile unsigned int *reg = (volatile unsigned int *)(GIC_DIST_TARGET + ((unsigned int)id & ~3u));
++	unsigned int shift = ((unsigned int)id & 3u) * 8u;
++	*reg = (*reg & ~(0xFFu << shift)) | ((BIT(core) & 0xFFu) << shift);
+ }
+ 
+ static inline void gic_enable_interrupt(int id)
+ {
+-	gic_x_interrupt((volatile int*)GIC_DIST_ENABLE_SET, id);
++	gic_x_interrupt((volatile unsigned int*)GIC_DIST_ENABLE_SET, id);
+ }
+ 
+ static inline void gic_send_swi(int id, unsigned int core)
+diff --git a/common/linux_config.h b/common/linux_config.h
+index 946796b..d0d0fc1 100644
+--- a/common/linux_config.h
++++ b/common/linux_config.h
+@@ -5,9 +5,36 @@
+ #define MACHINE_NUMBER   (0xFFFFFFFF)
+ #define ARM9LINUXFW_ADDR (0x08080000)
+ #define SYNC_ADDR        (0x1FFFFFF0)
+-#define SYNC_INIT        (0)
+-#define SYNC_FB_RDY      (1)
+-#define SYNC_BOOT_RDY    (2)
++#define SYNC_INIT        (0x00000000)
++#define SYNC_FB_RDY      (0x46425244) /* "FBRD" */
++#define SYNC_BOOT_RDY    (0x424F4F54) /* "BOOT" */
++
++/* Shared ARM11 -> ARM9 early diagnostic block in uncached AXI WRAM
++ * (above Luma's prepareForFirmlaunch at 0x1FFFFC00, below 0x1FFFFFDC). */
++#define DIAG_ADDR        (0x1FFFFE00)
++#define DIAG_MAGIC       (0x4C334447) /* "L3DG" */
++
++#ifndef __ASSEMBLER__
++#include <stdint.h>
++struct fll_boot_diag {
++	uint32_t magic;
++	uint32_t a11_stage;
++	uint32_t socmode_in;
++	uint32_t lgr_cnt_in;
++	uint32_t cpu_cnt_in;
++	uint32_t gic_dist_in;
++	uint32_t gic_cpu_in;
++	uint32_t gic_pmr_in;
++	uint32_t l2c_ctrl_in;
++	uint32_t gpu_cnt_in;
++	uint32_t lcd_en_in;
++	uint32_t top_fill_in;
++	uint32_t bot_fill_in;
++	uint32_t did_screen_init;
++	uint32_t core23_flags;
++	uint32_t socmode_out;
++};
++#endif
+ 
+ #define LINUXIMAGE_FILENAME  "linux/zImage"
+ #define INITRAMFS_FILENAME   "linux/initramfs.cpio.gz"
+-- 
+2.39.5
+

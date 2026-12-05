@@ -203,11 +203,34 @@ int main(void)
 
 	/* 1. Immediately recover/restore any leftover temporary /luma/agb.firm */
 	char rec_err[128] = {0};
-	if (l3ds_wrapper_recover(app.luma_dir, app.linux_dir,
-				 &app.agb_recovered_on_start,
-				 rec_err, sizeof(rec_err)) == 0 &&
-	    app.agb_recovered_on_start) {
-		l3ds_launcher_log(app.linux_dir, "startup: recovered /luma/agb.firm");
+	int rec_rc = l3ds_wrapper_recover(app.luma_dir, app.linux_dir,
+					  &app.agb_recovered_on_start,
+					  rec_err, sizeof(rec_err));
+	if (rec_rc == 0 && app.agb_recovered_on_start) {
+		l3ds_launcher_log(app.linux_dir, "startup: recovered/removed temp /luma/agb.firm");
+	} else if (rec_rc != 0) {
+		l3ds_launcher_log(app.linux_dir, "startup: agb.firm recovery failed: %s", rec_err);
+	} else {
+		struct stat ast;
+		if (stat("sdmc:/luma/agb.firm", &ast) == 0 && S_ISREG(ast.st_mode)) {
+			l3ds_launcher_log(app.linux_dir,
+					  "startup: foreign /luma/agb.firm present (size=%lu, untouched)",
+					  (unsigned long)ast.st_size);
+		}
+	}
+	{
+		FILE *tf = fopen("sdmc:/linux/boot_trace.txt", "rb");
+		if (tf) {
+			char tline[256] = {0};
+			if (fgets(tline, sizeof(tline), tf)) {
+				size_t tl = strlen(tline);
+				while (tl > 0 && (tline[tl - 1] == '\n' || tline[tl - 1] == '\r' || tline[tl - 1] == ' '))
+					tline[--tl] = '\0';
+				if (tl > 0)
+					l3ds_launcher_log(app.linux_dir, "startup: prev boot_trace: %s", tline);
+			}
+			fclose(tf);
+		}
 	}
 
 	/* 2. Load saved settings (launcher.ini over config.txt) */

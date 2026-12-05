@@ -333,6 +333,30 @@ static void test_luma_checks_and_wrapper_tx(void)
 	assert(!recovered);
 	assert(access(active, F_OK) == 0);
 
+	/* Case D: recovery when NO backup exists (temp wrapper + marker backup=0) */
+	assert(remove(active) == 0);
+	assert(l3ds_wrapper_install(luma_dir, linux_dir, wrap_src, &tx, err, sizeof(err)) == 0);
+	assert(!tx.backed_up_existing && access(backup, F_OK) != 0);
+	assert(l3ds_wrapper_recover(luma_dir, linux_dir, &recovered, err, sizeof(err)) == 0);
+	assert(recovered);
+	assert(access(active, F_OK) != 0);
+	assert(access(tx.marker_path, F_OK) != 0);
+
+	/* Case E: leftover temp wrapper with NO marker and NO backup is still removed */
+	assert(l3ds_copy_file_verified(wrap_src, active, NULL, err, sizeof(err)) == 0);
+	assert(access(tx.marker_path, F_OK) != 0);
+	assert(l3ds_wrapper_recover(luma_dir, linux_dir, &recovered, err, sizeof(err)) == 0);
+	assert(recovered);
+	assert(access(active, F_OK) != 0);
+
+	/* Case F: leftover marker claiming backup=1 while backup file is gone still removes our wrapper */
+	assert(l3ds_copy_file_verified(wrap_src, active, NULL, err, sizeof(err)) == 0);
+	write_str(tx.marker_path, "sha256=0000000000000000000000000000000000000000000000000000000000000000\nbackup=1\n");
+	assert(l3ds_wrapper_recover(luma_dir, linux_dir, &recovered, err, sizeof(err)) == 0);
+	assert(recovered);
+	assert(access(active, F_OK) != 0);
+	assert(access(tx.marker_path, F_OK) != 0);
+
 	/* Clean up tmp */
 	char cmd[200];
 	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", td);
