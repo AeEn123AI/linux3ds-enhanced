@@ -8,7 +8,8 @@
 # written if:
 #   (a) a kernel driver is pointed at 0x10006000/0x10007000, or
 #   (b) the ARM11 asks the ARM9 to do it (PXI -> arm9linuxfw), or
-#   (c) the boot loader running on the ARM9 does it itself.
+#   (c) the boot loader running on the ARM9 does it itself, or
+#   (d) the Horizon CIA launcher writes to a NAND FS archive, CFG block, or AM title.
 # This script fails the build if any of those paths is open, and also keeps
 # the NVRAM SPI flash (system settings / WiFi slots) and raw MCU I2C closed.
 #
@@ -16,8 +17,14 @@
 #        check-safety.sh dtb <file.dtb>...
 #        check-safety.sh arm9fw <arm9linuxfw.bin>
 #        check-safety.sh loader <firm_linux_loader_arm9.elf>
+#        check-safety.sh launcher <launcher.elf> <launcher-src-dir> <cia.rsf>
+#        check-safety.sh agb-wrapper <linux3ds_wifi.firm> <agb_o3ds.firm> <agb_n3ds.firm>
 #        check-safety.sh package <sd-card-root-dir>
+#        check-safety.sh cia-package <cia-package-dir>
 set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 fail=0
 die()  { echo "SAFETY FAIL: $*" >&2; fail=1; }
@@ -97,6 +104,144 @@ check_loader() {
 	done
 }
 
+check_launcher() {
+	local elf=$1 srcdir=$2 rsf=$3
+	[ -f "$elf" ]    || { die "no such launcher ELF $elf"; return; }
+	[ -d "$srcdir" ] || { die "no such launcher src dir $srcdir"; return; }
+	[ -f "$rsf" ]    || { die "no such RSF $rsf"; return; }
+
+	# 1. ELF must not link any NAND/CFG/AM/FSPXI/save-format write symbols.
+	local syms nm_bin
+	nm_bin=$(command -v /opt/devkitpro/devkitARM/bin/arm-none-eabi-nm || command -v arm-none-eabi-nm)
+	syms=$("$nm_bin" "$elf")
+	local forbidden_syms=(
+		CFG_SetConfigInfoBlk4
+		CFG_SetConfigInfoBlk8
+		CFG_UpdateConfigSavegame
+		CFGI_DeleteConfigSavefile
+		CFGI_FormatConfig
+		CFGI_RestoreSecureInfo
+		CFGI_RestoreLocalFriendCodeSeed
+		CFGI_ClearParentalControls
+		CFGNOR_WriteData
+		FSPXI_WriteFile
+		FSPXI_CreateFile
+		FSPXI_DeleteFile
+		FSPXI_RenameFile
+		FSPXI_CreateDirectory
+		FSPXI_DeleteDirectory
+		AM_StartCiaInstall
+		AM_FinishCiaInstall
+		AM_DeleteTitle
+		AM_DeleteAppTitle
+		AM_InstallFirm
+		FSUSER_FormatSaveData
+		FSUSER_CreateSystemSaveData
+		FSUSER_DeleteSystemSaveData
+		FSUSER_SetThisSaveDataSecureValue
+		FSUSER_OpenArchive
+	)
+	for s in "${forbidden_syms[@]}"; do
+		if echo "$syms" | grep -E '^[0-9a-fA-F]+ [TtWw] ' | grep -qw "$s"; then
+			# Note: libctru sdmcInit calls FSUSER_OpenArchive internally for ARCHIVE_SDMC only.
+			if [ "$s" = "FSUSER_OpenArchive" ]; then
+				continue
+			fi
+			die "launcher ELF defines/links forbidden NAND-write symbol $s"
+		fi
+	done
+	ok "launcher ELF links no CFG/CFGNOR/FSPXI/AM/NAND-write symbols"
+
+	# 2. Source code must never reference raw NAND archives, write flags on
+	#    FSUSER_OpenFile*, or write to /boot.firm, boot9strap, FIRM0/1, or /luma/config.ini.
+	local src_files
+	src_files=$(find "$srcdir" -maxdepth 2 -type f \( -name '*.c' -o -name '*.h' \) ! -name 'font_ui.h' | sort)
+	# Strip C block/line comments AND string literals when checking for raw
+	# archive identifiers / NAND paths, then also scan raw string literals for
+	# nand:/ or raw partition paths.
+	local stripped
+	stripped=$(python3 -c '
+import re, sys
+for p in sys.argv[1:]:
+    txt = open(p, encoding="utf-8", errors="replace").read()
+    txt = re.sub(r"/\*.*?\*/", " ", txt, flags=re.S)
+    txt = re.sub(r"//[^\n]*", " ", txt)
+    for ln, line in enumerate(txt.splitlines(), 1):
+        print(f"{p}:{ln}:{line}")
+' $src_files)
+
+	local pat
+	for pat in \
+		'ARCHIVE_NAND_RW' \
+		'ARCHIVE_NAND_RO_WRITE_ACCESS' \
+		'ARCHIVE_NAND_CTR_FS' \
+		'ARCHIVE_NAND_TWL_FS' \
+		'ARCHIVE_NAND_W_FS' \
+		'ARCHIVE_SYSTEM_SAVEDATA' \
+		'0x1234567[dDfF]' \
+		'0x567890[aA][bBeEfF]' \
+		'FS_OPEN_WRITE' \
+		'FS_OPEN_CREATE' \
+		'FSUSER_OpenArchive' \
+		'FSUSER_CreateFile' \
+		'FSUSER_DeleteFile' \
+		'FSUSER_RenameFile' \
+		'FSFILE_Write' \
+		'CFG_SetConfigInfoBlk' \
+		'CFG_UpdateConfigSavegame' \
+		'CFGI_' \
+		'CFGNOR_' \
+		'AM_Install' \
+		'AM_Delete' \
+		'FIRM0' \
+		'FIRM1' \
+		'nand:/' \
+		'twln:/' \
+		'ctrnand:/'
+	do
+		if echo "$stripped" | grep -qiE "$pat"; then
+			die "launcher source matches forbidden pattern '$pat': $(echo "$stripped" | grep -iE "$pat" | head -n1)"
+		fi
+	done
+	ok "launcher source references no NAND write archives, FS_OPEN_WRITE/CREATE, or FIRM0/1"
+
+	# Verify launcher never opens luma/config.ini or boot.firm for writing.
+	if echo "$stripped" | grep -E 'fopen\([^)]*(boot\.firm|boot9strap|luma/config\.ini)[^)]*"[^"]*[wa+]' >/dev/null; then
+		die "launcher source attempts to open boot.firm/boot9strap/luma/config.ini for writing"
+	fi
+	if echo "$stripped" | grep -E 'l3ds_write_file_atomic\([^)]*(boot\.firm|boot9strap|config\.ini)' >/dev/null; then
+		die "launcher source calls write_file_atomic on boot.firm/boot9strap/config.ini"
+	fi
+	ok "launcher never writes /boot.firm, boot9strap, or /luma/config.ini"
+
+	# 3. RSF ExHeader permissions must NOT grant NAND write / raw NAND mount access.
+	local rsf_clean
+	rsf_clean=$(sed 's/#.*//' "$rsf")
+	for perm in \
+		CtrNandRw CtrNandRoWrite TwlNandData \
+		FsMountNand FsMountNandRoWrite FsMountTwln FsMountWnand \
+		FsMountCardSpi UseCardSpi DirectSdmcWrite \
+		am:sys am:net am:app cfg:nor
+	do
+		if echo "$rsf_clean" | grep -qw "$perm"; then
+			die "RSF $rsf grants forbidden permission/service: $perm"
+		fi
+	done
+	ok "RSF $(basename "$rsf") grants zero NAND write or raw NAND mount permissions"
+}
+
+check_agb_wrapper() {
+	local src_firm=$1 o3ds=$2 n3ds=$3
+	[ -f "$src_firm" ] || { die "no such source firm $src_firm"; return; }
+	[ -f "$o3ds" ]     || { die "no such wrapper $o3ds"; return; }
+	[ -f "$n3ds" ]     || { die "no such wrapper $n3ds"; return; }
+	if python3 "$REPO_DIR/agb_wrapper/validate_agb_wrapper.py" --firm "$src_firm" "$o3ds" "$n3ds" >/dev/null; then
+		ok "AGB wrappers validated against Luma v13.3.3/v13.4/v13.5 & match read-only loader"
+	else
+		die "AGB wrapper validation failed"
+	fi
+}
+
 check_package() {
 	local root=$1 f
 	[ -d "$root" ] || { die "no such dir $root"; return; }
@@ -107,20 +252,38 @@ check_package() {
 			*) die "package would write unexpected path /$f" ;;
 		esac
 	done < <(cd "$root" && find . -type f | sed 's|^\./||')
-	for f in boot.firm boot9strap luma/config.ini luma/payloads/GodMode9.firm; do
+	for f in boot.firm boot9strap luma/config.ini luma/agb.firm luma/payloads/GodMode9.firm; do
 		[ -e "$root/$f" ] && die "package must not contain /$f"
 	done
 	[ $fail = 0 ] && ok "package only adds a payload, /linux/ and a GM9 script"
 }
 
+check_cia_package() {
+	local root=$1 f
+	[ -d "$root" ] || { die "no such dir $root"; return; }
+	while IFS= read -r f; do
+		case "$f" in
+			*.cia|README*.txt|BUILD-INFO*.txt) ;;
+			*) die "CIA package contains unexpected file $f" ;;
+		esac
+	done < <(cd "$root" && find . -type f | sed 's|^\./||')
+	for f in boot.firm boot9strap luma/config.ini luma/agb.firm; do
+		[ -e "$root/$f" ] && die "CIA package must not contain $f"
+	done
+	[ $fail = 0 ] && ok "CIA package only ships the .cia, README, and BUILD-INFO"
+}
+
 mode=${1:-}; shift || true
 case "$mode" in
-	kconfig) check_kconfig "$@" ;;
-	dtb)     check_dtb "$@" ;;
-	arm9fw)  check_arm9fw "$@" ;;
-	loader)  check_loader "$@" ;;
-	package) check_package "$@" ;;
-	*) echo "usage: $0 kconfig|dtb|arm9fw|loader|package ..." >&2; exit 2 ;;
+	kconfig)     check_kconfig "$@" ;;
+	dtb)         check_dtb "$@" ;;
+	arm9fw)      check_arm9fw "$@" ;;
+	loader)      check_loader "$@" ;;
+	launcher)    check_launcher "$@" ;;
+	agb-wrapper) check_agb_wrapper "$@" ;;
+	package)     check_package "$@" ;;
+	cia-package) check_cia_package "$@" ;;
+	*) echo "usage: $0 kconfig|dtb|arm9fw|loader|launcher|agb-wrapper|package|cia-package ..." >&2; exit 2 ;;
 esac
 
 if [ $fail != 0 ]; then

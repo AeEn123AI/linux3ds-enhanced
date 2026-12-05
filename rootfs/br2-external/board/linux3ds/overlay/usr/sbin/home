@@ -1,0 +1,3 @@
+#!/bin/sh
+# Flush logs, unmount the SD card cleanly, and reboot back to the 3DS HOME Menu.
+exec /usr/sbin/bye -r

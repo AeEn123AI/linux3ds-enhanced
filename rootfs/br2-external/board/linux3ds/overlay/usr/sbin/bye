@@ -1,7 +1,15 @@
 #!/bin/sh
-# Flush logs, unmount the SD card cleanly and power off.
-echo "[3ds-wifi] syncing logs and powering off..." > /dev/console
+# Flush logs, unmount the SD card cleanly, and power off (or reboot with -r).
+mode="poweroff"
+case "${1:-}" in
+	-r|--reboot|reboot|home) mode="reboot" ;;
+esac
+if [ "$mode" = "reboot" ]; then
+	echo "[3ds-wifi] syncing logs and rebooting to HOME Menu..." > /dev/console
+else
+	echo "[3ds-wifi] syncing logs and powering off..." > /dev/console
+fi
 /etc/init.d/S30wifi stop
 /etc/init.d/S40ssh stop
 /etc/init.d/S05sd stop
-exec poweroff
+exec "$mode"

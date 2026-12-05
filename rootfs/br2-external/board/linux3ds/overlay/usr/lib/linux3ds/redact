@@ -1,10 +1,21 @@
 #!/bin/sh
 # Filter stdin -> stdout for logs that may be shared:
-#  * SSIDs other than $1 (the user's own network) become <redacted>
-#    (forms: SSID 'x', ssid='x', ssid "x", "SSID: x", iw's "ssid x")
+#  * SSIDs other than $1 (the user's own network; optional \034-delimited list)
+#    become <redacted>
 #  * MAC addresses keep the vendor prefix and last octet: aa:bb:cc:xx:xx:ff
-# Flushes every line so nothing is lost if the system hangs.
-exec awk -v own="$1" '
+#  * Saved secrets (psk=, wep_key*=, passphrase=, password=, ROOT_PASSWORD=,
+#    and http(s)://user:pass@ credentials) are ALWAYS redacted.
+# Pure POSIX/BusyBox awk (no gawk-only backreferences). Flushes every line.
+exec awk -v own="$1" -v secrets_only="${2:-0}" '
+function is_own(v,   n, arr, i) {
+	if (v == "" || own == "") return (v == "");
+	if (v == own) return 1;
+	n = split(own, arr, "\034");
+	for (i = 1; i <= n; i++) {
+		if (arr[i] != "" && v == arr[i]) return 1;
+	}
+	return 0;
+}
 function red(s, pre, q,   out, i, j, v) {
 	out = ""
 	while ((i = index(s, pre q)) > 0) {
@@ -13,29 +24,72 @@ function red(s, pre, q,   out, i, j, v) {
 		j = index(s, q)
 		if (j == 0) { j = length(s) + 1 }
 		v = substr(s, 1, j - 1)
-		out = out ((v == own || v == "") ? v : "<redacted>")
+		out = out (is_own(v) ? v : "<redacted>")
 		s = substr(s, j)
+	}
+	return out s
+}
+function red_kv(s,   out, m, eq, key, rest, q, k, ch) {
+	out = ""
+	while (match(s, /(ROOT_PASSWORD|passphrase|password|proxy_pass|wep_key[0-3]|psk|pmk)=/)) {
+		if (RSTART > 1 && substr(s, RSTART - 1, 1) ~ /[A-Za-z0-9_]/) {
+			out = out substr(s, 1, RSTART + RLENGTH - 1)
+			s = substr(s, RSTART + RLENGTH)
+			continue
+		}
+		out = out substr(s, 1, RSTART + RLENGTH - 1) "<redacted>"
+		rest = substr(s, RSTART + RLENGTH)
+		ch = substr(rest, 1, 1)
+		if (ch == "\"" || ch == "\047") {
+			q = ch
+			k = 2
+			while (k <= length(rest)) {
+				c = substr(rest, k, 1)
+				if (c == "\\" && k < length(rest)) { k += 2; continue }
+				if (c == q) { k++; break }
+				k++
+			}
+			s = substr(rest, k)
+		} else {
+			if (match(rest, /[ \t;]/))
+				s = substr(rest, RSTART)
+			else
+				s = ""
+		}
 	}
 	return out s
 }
 {
 	line = $0
-	line = red(line, "SSID ", "\047")
-	line = red(line, "ssid=", "\047")
-	line = red(line, "ssid ", "\"")
-	if (match(line, /^[ \t]*SSID: /)) {
-		v = substr(line, RLENGTH + 1)
-		if (v != own) line = substr(line, 1, RLENGTH) "<redacted>"
+	if (secrets_only != 1) {
+		line = red(line, "SSID ", "\047")
+		line = red(line, "ssid=", "\047")
+		line = red(line, "ssid ", "\"")
+		if (match(line, /^[ \t]*SSID: /)) {
+			v = substr(line, RLENGTH + 1)
+			if (!is_own(v)) line = substr(line, 1, RLENGTH) "<redacted>"
+		}
+		if (match(line, /^[ \t]*ssid /)) {
+			v = substr(line, RLENGTH + 1)
+			if (!is_own(v)) line = substr(line, 1, RLENGTH) "<redacted>"
+		}
 	}
-	if (match(line, /^[ \t]*ssid /)) {
-		v = substr(line, RLENGTH + 1)
-		if (v != own) line = substr(line, 1, RLENGTH) "<redacted>"
+	line = red_kv(line)
+	uout = ""
+	while (match(line, /https?:\/\/[^\/@ \t:]+:[^\/@ \t]+@/)) {
+		u = substr(line, RSTART, RLENGTH)
+		sub(/:[^:@]+@$/, ":<redacted>@", u)
+		uout = uout substr(line, 1, RSTART - 1) u
+		line = substr(line, RSTART + RLENGTH)
 	}
-	while (match(line, /[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]/)) {
-		m = substr(line, RSTART, RLENGTH)
-		line = substr(line, 1, RSTART - 1) substr(m, 1, 9) "xx#xx#" substr(m, 16, 2) substr(line, RSTART + RLENGTH)
+	line = uout line
+	if (secrets_only != 1) {
+		while (match(line, /[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F]/)) {
+			m = substr(line, RSTART, RLENGTH)
+			line = substr(line, 1, RSTART - 1) substr(m, 1, 9) "xx#xx#" substr(m, 16, 2) substr(line, RSTART + RLENGTH)
+		}
+		gsub(/xx#xx#/, "xx:xx:", line)
 	}
-	gsub(/xx#xx#/, "xx:xx:", line)
 	print line
 	fflush()
 }'

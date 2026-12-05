@@ -11,14 +11,19 @@ FW=$FWDIR/fw-ar6014.bin
 : > "$STATE/results"
 
 WIFI_DEBUG=$(cfg WIFI_DEBUG 1)
+LOG_LEVEL=$(cfg LOG_LEVEL 6 | tr -dc 0-7 | cut -c1)
 COUNTRY=$(cfg COUNTRY "")
 REDACT=$(cfg REDACT_SCAN 1)
 SCAN_ONLY=$(cfg SCAN_ONLY 0)
-# the user's own network name (kept readable in the logs)
+APPLY_STATIC_IP=$(cfg APPLY_STATIC_IP 1)
+APPLY_PROXY=$(cfg APPLY_PROXY 1)
+SSH_ENABLE=$(cfg SSH_ENABLE 1)
+# the user's own network name(s) (kept readable in the logs; \034-delimited)
 ssid_cfg=$(tr -d '\r' < $SDL/wpa_supplicant.conf 2>/dev/null | sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' | head -n1)
+ssids_all=$(tr -d '\r' < $SDL/wpa_supplicant.conf 2>/dev/null | sed -n 's/^[[:space:]]*ssid="\(.*\)"/\1/p' | tr '\n' '\034')
 
-# redact other networks' names / full MACs if REDACT_SCAN=1
-redact() { if [ "$REDACT" = 1 ]; then /usr/lib/linux3ds/redact "$ssid_cfg"; else cat; fi; }
+# redact other networks' names / full MACs if REDACT_SCAN=1; always redact secrets
+redact() { if [ "$REDACT" = 1 ]; then /usr/lib/linux3ds/redact "${ssids_all:-$ssid_cfg}" 0; else /usr/lib/linux3ds/redact "" 1; fi; }
 # like run, but through the redaction filter
 runr() {
 	log "\$ $*"
@@ -63,8 +68,8 @@ if [ "$WIFI_DEBUG" != 0 ]; then
 		done
 	fi
 fi
-# show kernel warnings on screen, debug only in the log
-echo 6 > /proc/sys/kernel/printk 2>/dev/null
+# show kernel messages up to LOG_LEVEL on screen, full debug stays in kmsg.log
+echo "${LOG_LEVEL:-6}" > /proc/sys/kernel/printk 2>/dev/null
 
 # --------------------------------------------------------------------------
 sect "SDIO bus"
@@ -112,7 +117,7 @@ if [ -s $FW ]; then
 	result firmware ok
 else
 	result firmware missing
-	say "FAIL: no WiFi firmware - run the GodMode9 script (see HW_TEST.txt)"
+	say "FAIL: no WiFi firmware - open Linux launcher (Tools -> Dump NWM) or run GodMode9 script"
 fi
 
 # --------------------------------------------------------------------------
@@ -231,8 +236,46 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 fi
 
 if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
-	sect "dhcp"
-	if run udhcpc -i wlan0 -n -q -t 8 -T 3; then
+	sect "ip-config"
+	conn_ssid=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' | head -n1)
+	prof=""
+	if [ -n "$conn_ssid" ] && [ -f "$SDL/net_profiles.conf" ]; then
+		prof=$(tr -d '\r' < "$SDL/net_profiles.conf" | awk -F'|' -v s="$conn_ssid" '!/^#/ && $1 == s {print; exit}')
+	fi
+	p_dhcp=1; p_ip=""; p_mask=""; p_gw=""; p_autodns=1; p_d1=""; p_d2=""; p_mtu=""; p_proxy=""
+	if [ -n "$prof" ]; then
+		OLDIFS=$IFS; IFS='|'
+		set -- $prof
+		IFS=$OLDIFS
+		p_dhcp=${2:-1}; p_ip=$3; p_mask=$4; p_gw=$5
+		p_autodns=${6:-1}; p_d1=$7; p_d2=$8; p_mtu=$9; p_proxy=${10}
+		if [ -n "$p_mtu" ] && [ "$p_mtu" -ge 576 ] 2>/dev/null && [ "$p_mtu" -le 1500 ] 2>/dev/null; then
+			run ip link set dev wlan0 mtu "$p_mtu"
+		fi
+	fi
+
+	mask_to_prefix() {
+		awk -v m="$1" 'BEGIN{
+			n=split(m,o,"."); p=0;
+			for(i=1;i<=n;i++){ v=o[i]+0; for(b=7;b>=0;b--){ if(int(v/(2^b))%2) p++; } }
+			print (p>0 && p<=32)?p:24;
+		}'
+	}
+
+	if [ "$APPLY_STATIC_IP" = 1 ] && [ "$p_dhcp" = 0 ] && [ -n "$p_ip" ] && [ "$p_ip" != "0.0.0.0" ]; then
+		pfx=$(mask_to_prefix "${p_mask:-255.255.255.0}")
+		run ip addr flush dev wlan0
+		if run ip addr add "$p_ip/$pfx" dev wlan0; then
+			[ -n "$p_gw" ] && [ "$p_gw" != "0.0.0.0" ] && run ip route replace default via "$p_gw" dev wlan0
+			result dhcp "$p_ip"
+			result static_ip "$p_ip"
+			say "configured static IP $p_ip/$pfx"
+		else
+			result dhcp failed
+			say "FAIL: could not apply static IP $p_ip/$pfx"
+			finish=1
+		fi
+	elif run udhcpc -i wlan0 -n -q -t 8 -T 3; then
 		# keep a client running for lease renewals
 		udhcpc -i wlan0 -b -S -x hostname:3ds >/dev/null 2>&1
 		ip4=$(ip -4 addr show wlan0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
@@ -243,6 +286,22 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 		say "FAIL: no DHCP lease"
 		finish=1
 	fi
+
+	if [ -z "$finish" ] && [ "$APPLY_STATIC_IP" = 1 ] && [ "$p_autodns" = 0 ]; then
+		: > /etc/resolv.conf
+		[ -n "$p_d1" ] && [ "$p_d1" != "0.0.0.0" ] && echo "nameserver $p_d1" >> /etc/resolv.conf
+		[ -n "$p_d2" ] && [ "$p_d2" != "0.0.0.0" ] && echo "nameserver $p_d2" >> /etc/resolv.conf
+		log "applied static DNS from Horizon slot"
+	fi
+
+	rm -f "$STATE/proxy.env"
+	if [ -z "$finish" ] && [ "$APPLY_PROXY" = 1 ] && [ -n "$p_proxy" ]; then
+		(umask 077; printf "export http_proxy='%s'\nexport https_proxy='%s'\n" \
+			"$(printf '%s' "$p_proxy" | sed "s/'/'\\\\''/g")" \
+			"$(printf '%s' "$p_proxy" | sed "s/'/'\\\\''/g")" > "$STATE/proxy.env")
+		log "applied Horizon proxy: $(printf '%s' "$p_proxy" | /usr/lib/linux3ds/redact '')"
+	fi
+	p_proxy=""
 	run ip addr
 	run ip route
 	run cat /etc/resolv.conf
@@ -260,7 +319,14 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 	fi
 	if run ping -c 5 -W 3 1.1.1.1; then result ping_inet ok; else result ping_inet failed; fi
 	if run nslookup example.com; then result dns ok; else result dns failed; fi
-	if run timeout 30 wget -q -O /dev/null http://example.com/; then
+	if [ -f "$STATE/proxy.env" ]; then
+		if ( . "$STATE/proxy.env"; timeout 30 wget -q -O /dev/null http://example.com/ ) >> "$LOGDIR/wifi.log" 2>&1; then
+			result http ok
+			say "internet OK (DNS + HTTP via proxy)"
+		else
+			result http failed
+		fi
+	elif run timeout 30 wget -q -O /dev/null http://example.com/; then
 		result http ok
 		say "internet OK (DNS + HTTP)"
 	else
@@ -268,9 +334,13 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 	fi
 	dump_debugfs
 	run cat /proc/interrupts
-	# start the SSH server now that there is a network
-	/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1
-	say "ssh root@$(sed -n 's/^dhcp=//p' $STATE/results) (port 22)"
+	# start the SSH server now that there is a network (honors SSH_ENABLE)
+	if [ "$SSH_ENABLE" = 1 ]; then
+		/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1
+		say "ssh root@$(sed -n 's/^dhcp=//p' $STATE/results) (port 22)"
+	else
+		log "ssh disabled (SSH_ENABLE=0)"
+	fi
 fi
 
 # --------------------------------------------------------------------------
@@ -278,7 +348,7 @@ sect "summary"
 cp $STATE/results "$LOGDIR/summary.txt"
 cat $STATE/results >> "$LOGDIR/wifi.log"
 sync
-say "test finished - logs in SD:${LOGDIR#$SD}, synced. Safe to hold POWER to switch off."
+say "test finished - logs in SD:${LOGDIR#$SD}, synced. Run 'home' (reboot), 'bye' (off), or hold POWER."
 
 # keep watching the link so drops/hangs show up in the log
 if [ -e /sys/class/net/wlan0 ]; then

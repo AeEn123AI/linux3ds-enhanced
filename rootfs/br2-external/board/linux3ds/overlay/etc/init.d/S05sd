@@ -1,7 +1,54 @@
 #!/bin/sh
-# Mount the SD card (FAT, partition 1) and stream the kernel log to it.
-# Writes only below /linux/logs/ on the card.
+# Mount the SD card (FAT, partition 1), clean up any temporary seamless-boot
+# /luma/agb.firm wrapper, and stream the kernel log to /linux/logs/NNN/.
 . /usr/lib/linux3ds/common.sh
+
+cleanup_temp_agb_firm() {
+	marker="$SDL/.agb_active"
+	active="$SD/luma/agb.firm"
+	backup="$SD/luma/agb.firm.linux3ds-old"
+	[ -f "$marker" ] || return 0
+
+	expected=$(tr -d '\r' < "$marker" | sed -n 's/^sha256=//p' | head -n1)
+	if [ -f "$active" ]; then
+		if [ -z "$expected" ]; then
+			echo "[3ds-wifi] .agb_active missing sha256; leaving /luma/agb.firm untouched" > /dev/console
+			return 0
+		fi
+		actual=$(sha256sum "$active" 2>/dev/null | cut -d' ' -f1)
+		if [ "$actual" != "$expected" ]; then
+			echo "[3ds-wifi] /luma/agb.firm hash differs (user file); leaving untouched" > /dev/console
+			[ -f "$backup" ] || rm -f "$marker"
+			return 0
+		fi
+		if [ -f "$backup" ]; then
+			bsha=$(sha256sum "$backup" 2>/dev/null | cut -d' ' -f1)
+			if cp "$backup" "$active.restore" 2>/dev/null &&
+			   [ "$(sha256sum "$active.restore" 2>/dev/null | cut -d' ' -f1)" = "$bsha" ] &&
+			   mv -f "$active.restore" "$active" 2>/dev/null; then
+				rm -f "$backup" "$marker"
+				sync
+				echo "[3ds-wifi] restored previous /luma/agb.firm from backup" > /dev/console
+			else
+				rm -f "$active.restore" 2>/dev/null
+				echo "[3ds-wifi] warning: failed to restore /luma/agb.firm backup" > /dev/console
+			fi
+		else
+			rm -f "$active" "$marker"
+			sync
+			echo "[3ds-wifi] cleaned up temporary /luma/agb.firm" > /dev/console
+		fi
+	elif [ -f "$backup" ]; then
+		if mv "$backup" "$active" 2>/dev/null; then
+			rm -f "$marker"
+			sync
+			echo "[3ds-wifi] restored previous /luma/agb.firm from backup" > /dev/console
+		fi
+	else
+		rm -f "$marker"
+		sync
+	fi
+}
 
 start() {
 	mkdir -p $SD
@@ -15,6 +62,12 @@ start() {
 		echo "[3ds-wifi] could not mount the SD card - logging to RAM only" > /dev/console
 		return 0
 	fi
+	cleanup_temp_agb_firm
+
+	# Apply saved kernel console log level (default 6)
+	ll=$(cfg LOG_LEVEL 6 | tr -dc 0-7 | cut -c1)
+	[ -n "$ll" ] && echo "$ll" > /proc/sys/kernel/printk 2>/dev/null
+
 	mkdir -p $SDL/logs
 	n=$(cat $SDL/logs/counter.txt 2>/dev/null | tr -dc 0-9)
 	n=$(( ${n:-0} + 1 ))

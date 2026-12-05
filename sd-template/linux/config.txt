@@ -1,12 +1,15 @@
 # linux3ds-wifi settings: one KEY=VALUE per line, lines starting with # are
-# ignored. Edit on a PC or via FTP from Horizon.
+# ignored. Managed automatically by the Linux 3DS CIA launcher, or edit on a PC.
 
-# Run the WiFi test automatically at boot (1) or not (0)
+# Run the WiFi test automatically at boot (1) or straight to shell (0)
 AUTO_TEST=1
 
 # Driver debug output in the logs: 0 off, 1 normal, 2 more, 3 everything
 # (3 makes very large logs - only use it if asked)
 WIFI_DEBUG=1
+
+# Kernel console log level (0..7)
+LOG_LEVEL=6
 
 # 1 = only scan for networks, do not try to connect
 SCAN_ONLY=0
@@ -16,6 +19,16 @@ REDACT_SCAN=1
 
 # Two-letter country code for the regulatory domain, e.g. GB. Empty = world.
 COUNTRY=
+
+# Apply per-SSID static IP/DNS/MTU and proxy imported from 3DS WiFi slots
+APPLY_STATIC_IP=1
+APPLY_PROXY=1
+
+# Bottom screen mode: osk, status, dim
+BOTTOM_MODE=osk
+
+# Start Dropbear SSH server on port 22 (1 = on, 0 = off)
+SSH_ENABLE=1
 
 # Set a password here to allow "ssh root@<ip>" with a password.
 # (Alternatively put your public key in /linux/authorized_keys.)

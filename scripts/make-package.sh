@@ -6,7 +6,7 @@ set -euo pipefail
 . "$(dirname "$0")/env.sh"
 P="$REPO/package"
 SDP="$P/sd"
-rm -rf "$P"; mkdir -p "$SDP/luma/payloads" "$SDP/linux"
+rm -rf "$SDP" "$P/linux3ds-wifi-sd.zip"; mkdir -p "$SDP/luma/payloads" "$SDP/linux"
 cp -r "$REPO/sd-template/." "$SDP/"
 
 INITRD="$OUT/buildroot/images/rootfs.cpio.gz"
