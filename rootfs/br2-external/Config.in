@@ -1,1 +1,2 @@
 source "$BR2_EXTERNAL_LINUX3DS_WIFI_PATH/package/ar6014-fwextract/Config.in"
+source "$BR2_EXTERNAL_LINUX3DS_WIFI_PATH/package/ctr-osk/Config.in"

@@ -23,7 +23,7 @@ typedef enum {
 } L3dsConsoleFont;
 
 typedef enum {
-	L3DS_BOTTOM_OSK = 0,       /* Keep kernel on-screen keyboard */
+	L3DS_BOTTOM_OSK = 0,       /* Userspace touch keyboard (ctr-osk) */
 	L3DS_BOTTOM_STATUS,        /* Show status info hint on bottom screen */
 	L3DS_BOTTOM_DIM,           /* Dim/blank bottom screen during boot */
 	L3DS_BOTTOM_COUNT

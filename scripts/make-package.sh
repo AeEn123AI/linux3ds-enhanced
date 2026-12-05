@@ -24,7 +24,7 @@ for m in ctr ktr; do
 	cp "$KOUT/arch/arm/boot/dts/nintendo3ds/nintendo3ds_$m.dtb" "$dtb"
 	args=$(fdtget "$dtb" /chosen bootargs)
 	args=$(echo "$args" | tr ' ' '\n' | grep -v -E '^(root=.*|rootwait|rw|ro|init=.*|)$' | tr '\n' ' ')
-	args="${args}rdinit=/init loglevel=6 panic=0"
+	args="${args}fbcon=map:0 rdinit=/init loglevel=6 panic=0"
 	fdtput -t s "$dtb" /chosen bootargs "$args"
 	fdtput -t x "$dtb" /chosen linux,initrd-start 0x27800000
 	fdtput -t x "$dtb" /chosen linux,initrd-end $(printf '0x%x' $((0x27800000 + size)))

@@ -11,5 +11,6 @@ else
 fi
 /etc/init.d/S30wifi stop
 /etc/init.d/S40ssh stop
+/etc/init.d/S15osk stop
 /etc/init.d/S05sd stop
 exec "$mode"

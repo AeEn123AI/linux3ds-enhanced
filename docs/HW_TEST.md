@@ -203,10 +203,13 @@ switches tabs, **START** boots, **B** exits):
   re-import from 3DS settings, enter manual SSID/password via the 3DS software
   keyboard (masked), pick manual security mode, country code (`X` for custom
   2-letter code), and scan-only mode.
-* **Boot:** toggle `Auto WiFi test` vs `Shell only`, kernel `loglevel` (0–7),
-  WiFi debug level (0–3), neighbor SSID/MAC log redaction, extra kernel cmdline
-  (`swkbd`, patched into `/chosen/bootargs`), console font, bottom-screen mode,
-  and pre-boot LCD brightness (`Keep Horizon` or 1–5).
+* **Boot:** toggle `Auto WiFi test` vs `Shell`, `Shell Auto-WiFi` (when in
+  `Shell` mode, connects WiFi + DHCP + DNS quietly in the background without
+  console test spam; default ON), kernel `loglevel` (0–7), WiFi debug level
+  (0–3), neighbor SSID/MAC log redaction, extra kernel cmdline (`swkbd`,
+  patched into `/chosen/bootargs`), console font, bottom-screen mode
+  (`Touch keyboard`, `Status banner`, or `Dim / quiet`), and pre-boot LCD
+  brightness (`Keep Horizon` or 1–5).
 * **SSH:** toggle Dropbear SSH (port 22) on/off, set/clear `ROOT_PASSWORD`
   (masked, stored only in `config.txt`), toggle applying Horizon static IP /
   DNS and proxy settings, and inspect last boot IP, `ed25519_host_key` SHA-256
@@ -228,9 +231,52 @@ switches tabs, **START** boots, **B** exits):
 5. If SSH is enabled, connect from your PC with `ssh root@<ip>` (set a root
    password in the *SSH* tab or put your public key in
    `/linux/authorized_keys`). Local console login: user `root`, no password.
-6. **Return to HOME Menu:** type **`home`** (or **`bye -r`**) for a clean log
-   flush + warm reboot right back into Horizon, **`bye`** for clean power-off,
-   or hold **POWER** (logs sync every 2 seconds).
+   In **Shell** mode (`AUTO_TEST=0`), WiFi connects silently in the background
+   when `SHELL_WIFI=1` (default). Manage WiFi anytime with **`wifi status`**,
+   **`wifi up`**, **`wifi down`**, or **`wifi restart`** (and run
+   **`wifi-test`** manually for the full diagnostic suite).
+6. **Return to HOME Menu:** type **`home`** (or **`bye -r`** / **`reboot`**)
+   for a clean log flush + atomic MCU reset (`reg 0x20 = 0x04`) right back into
+   Horizon SysNAND, **`bye`** (or **`poweroff`**) for clean atomic MCU power-off
+   (`reg 0x20 = 0x01`), or hold **POWER** (logs sync every 2 seconds).
+
+### 5. Console keyboard & button controls (`ctr-osk`)
+
+The Linux VT console stays strictly on the **top screen** (`/dev/fb0`,
+`fbcon=map:0`). The **bottom screen** (`/dev/fb1`, `240×320` `r8g8b8` at
+`0x18100000`) runs the event-driven userspace keyboard daemon `ctr-osk`
+(started early via `/etc/init.d/S15osk`, reads the plain evdev touchscreen +
+`hid_buttons`, injects keys via `/dev/uinput`, 0% CPU when idle, redraws only
+on state change):
+
+* **Pages:** tap **`SYM`** / **`ABC`** (or press hardware **`R`**) to toggle
+  between QWERTY + digits (`-`, `/`, `.` directly on main page) and symbols /
+  brackets / pipes / `Home` / `End` / `PgU` / `PgD` / `Del` / `F1`–`F10`.
+* **Sticky & locked modifiers (`Ctrl`, `Alt`, `Shf`):**
+  * **1 tap (green + top dot):** one-shot sticky — wraps the next key (e.g. tap
+    `Ctrl`, then tap `c` for `Ctrl+C`, `d` for `Ctrl+D`, `z` for `Ctrl+Z`, `l`
+    for `Ctrl+L`) and releases automatically.
+  * **2 taps (amber + bottom bar):** locked (e.g. `CAPS` / `CTRL*` / `ALT*`)
+    until tapped a third time.
+* **One-tap `^C`:** red-tinted key on the left of the home row immediately sends
+  `Ctrl+C` (`SIGINT`).
+* **Editing & ergonomics:** active press highlights in sky blue; **slide off a
+  key** (e.g. into the top header bar) before lifting to cancel; **hold**
+  backspace, space, `Del`, or arrow keys (450 ms delay, 90 ms repeat) to
+  auto-repeat.
+* **Bottom-screen modes (`BOTTOM_MODE` in `config.txt` / launcher Boot tab):**
+  * `osk` (default): full touch keyboard.
+  * `status`: shortcut reference card — tap anywhere to open the keyboard.
+  * `dim`: blank black bottom screen (hardware button chords still active).
+
+| 3DS hardware input | Console action |
+|---|---|
+| **D-Pad** | Arrow keys (`Up` / `Down` / `Left` / `Right`, native kernel `hid_buttons`) |
+| **`L + B`** or **`SELECT + B`** | **`Ctrl+C`** (interrupt `ping` / running command) |
+| **`L + X`** or **`SELECT + X`** | **`Ctrl+D`** (EOF) |
+| **`L + Y`** or **`SELECT + Y`** | **`Ctrl+Z`** (suspend foreground job) |
+| **`L + A`** or **`SELECT + A`** | **`Ctrl+L`** (clear screen) |
+| **`R`** | Toggle `ABC` ↔ `SYM` keyboard page |
 
 **If it hangs, panics, or the screens stay dark after firmlaunch:** watch the
 3DS **notification LED** (right hinge) for early loader sign-of-life:
