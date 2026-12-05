@@ -1,0 +1,23 @@
+# linux3ds-wifi settings: one KEY=VALUE per line, lines starting with # are
+# ignored. Edit on a PC or via FTP from Horizon.
+
+# Run the WiFi test automatically at boot (1) or not (0)
+AUTO_TEST=1
+
+# Driver debug output in the logs: 0 off, 1 normal, 2 more, 3 everything
+# (3 makes very large logs - only use it if asked)
+WIFI_DEBUG=1
+
+# 1 = only scan for networks, do not try to connect
+SCAN_ONLY=0
+
+# 1 = hide the names and full MACs of other people's networks in the logs
+REDACT_SCAN=1
+
+# Two-letter country code for the regulatory domain, e.g. GB. Empty = world.
+COUNTRY=
+
+# Set a password here to allow "ssh root@<ip>" with a password.
+# (Alternatively put your public key in /linux/authorized_keys.)
+# Do not use the # character in it.
+ROOT_PASSWORD=

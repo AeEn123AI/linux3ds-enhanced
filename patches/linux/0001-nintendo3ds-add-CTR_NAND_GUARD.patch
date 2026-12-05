@@ -1,0 +1,73 @@
+From ea2d49b1830b13608eaa731c5192dfb7621a69d0 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <AeEn123AI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:12:09 +0000
+Subject: [PATCH 1/4] nintendo3ds: add CTR_NAND_GUARD
+
+Refuse to bind the SDHC driver to the ARM9-side SD/MMC controllers
+(0x10006000, which carries the system eMMC, and 0x10007000), and make
+the PXI bridge (the only way to ask the ARM9 to touch them) unbuildable
+while the guard is enabled. Default y.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/platform/nintendo3ds/Kconfig    | 14 ++++++++++++++
+ drivers/platform/nintendo3ds/ctr_sdhc.c | 16 ++++++++++++++++
+ 2 files changed, 30 insertions(+)
+
+diff --git a/drivers/platform/nintendo3ds/Kconfig b/drivers/platform/nintendo3ds/Kconfig
+index 2847ba302a..e2d8980ad8 100755
+--- a/drivers/platform/nintendo3ds/Kconfig
++++ b/drivers/platform/nintendo3ds/Kconfig
+@@ -33,8 +33,22 @@ config CTR_SDHC
+ 	  Add support for driving the 3DS SD Host Controller.
+ 	  Note: the controller is only used for the wireless chip.
+ 
++config CTR_NAND_GUARD
++	bool "Never touch the internal eMMC (NAND)"
++	default y
++	help
++	  The 3DS system eMMC (NAND) only hangs off SD/MMC controller 1
++	  (0x10006000, port 1), which is reachable from the ARM9 only. The
++	  ARM11 SD (0x10100000) and WiFi (0x10122000) controllers cannot see
++	  it. With this option the SDHC driver refuses to bind to the ARM9-side
++	  controller addresses (0x10006000/0x10007000) and the PXI bridge,
++	  which could ask the ARM9 to access them, cannot be built.
++
++	  Say Y unless you know exactly what you are doing.
++
+ config CTR_PXI
+ 	tristate "Nintendo 3DS VirtIO bridge"
++	depends on !CTR_NAND_GUARD
+ 	select VIRTIO
+ 	default y
+ 	help
+diff --git a/drivers/platform/nintendo3ds/ctr_sdhc.c b/drivers/platform/nintendo3ds/ctr_sdhc.c
+index d2fcdecfde..4217993caa 100644
+--- a/drivers/platform/nintendo3ds/ctr_sdhc.c
++++ b/drivers/platform/nintendo3ds/ctr_sdhc.c
+@@ -761,6 +761,22 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
+ 
+ 	dev = &pdev->dev;
+ 
++	if (IS_ENABLED(CONFIG_CTR_NAND_GUARD)) {
++		struct resource *res;
++
++		/*
++		 * Controller 1 (0x10006000) carries the system eMMC on port 1,
++		 * and controller 3's ARM9 mapping lives at 0x10007000. Neither
++		 * is ARM11-accessible on retail units, but never bind to them
++		 * even if a device tree asks us to.
++		 */
++		res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++		if (!res || (res->start >= 0x10006000 && res->start < 0x10008000)) {
++			dev_crit(dev, "NAND guard: refusing to drive %pR\n", res);
++			return -EPERM;
++		}
++	}
++
+ 	sdclk = devm_clk_get(dev, NULL);
+ 	if (IS_ERR(sdclk)) {
+ 		dev_err(dev, "no clock provided\n");
+-- 
+2.39.5
+

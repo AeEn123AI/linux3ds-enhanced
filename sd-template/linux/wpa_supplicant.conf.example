@@ -1,0 +1,8 @@
+# Copy this file to /linux/wpa_supplicant.conf and fill in your network.
+# The 3DS WiFi chip is 2.4 GHz only and supports open, WEP and WPA/WPA2-PSK
+# (not WPA3-only networks; WPA2/WPA3 "transition" mode is fine).
+network={
+	ssid="YourNetworkName"
+	psk="YourPassword"
+	key_mgmt=WPA-PSK
+}

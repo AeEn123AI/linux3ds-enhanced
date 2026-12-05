@@ -28,6 +28,8 @@ cfg() {
 	local key=$1 def=$2 v=""
 	if [ -f "$SDL/config.txt" ]; then
 		v=$(tr -d '\r' < "$SDL/config.txt" | sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" | tail -n1)
+		v=${v%%#*}				# inline comment
+		v=$(echo "$v" | sed 's/[[:space:]]*$//')	# trailing blanks
 		v=${v%\"}; v=${v#\"}
 	fi
 	echo "${v:-$def}"

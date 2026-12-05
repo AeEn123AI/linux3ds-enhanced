@@ -1,6 +1,7 @@
 # Nintendo 3DS / New 3DS: ARM11 MPCore (ARMv6K, VFPv2)
 BR2_arm=y
 BR2_arm11mpcore=y
+BR2_ARM_ENABLE_VFP=y
 BR2_ARM_EABIHF=y
 BR2_ARM_FPU_VFPV2=y
 

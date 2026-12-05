@@ -1,0 +1,135 @@
+From 0f5e89b8b961648394cfcd458351704fa79fba49 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <AeEn123AI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:48:20 +0000
+Subject: [PATCH 4/4] nintendo3ds: ctr_sdhc: per-controller debug tracing
+
+Add a debug_host parameter (writable at runtime) that turns the driver's
+per-command debug messages on for one controller only, e.g.
+ctr_sdhc.debug_host=0x10122000 for the WiFi SDIO bus. Dynamic debug
+cannot tell the SD card and WiFi instances apart, and tracing the SD
+controller while logging to the SD card feeds on itself.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/platform/nintendo3ds/ctr_sdhc.c | 40 ++++++++++++++++++++-----
+ drivers/platform/nintendo3ds/ctr_sdhc.h |  3 ++
+ 2 files changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/platform/nintendo3ds/ctr_sdhc.c b/drivers/platform/nintendo3ds/ctr_sdhc.c
+index 4217993caa..1efcedd5e1 100644
+--- a/drivers/platform/nintendo3ds/ctr_sdhc.c
++++ b/drivers/platform/nintendo3ds/ctr_sdhc.c
+@@ -57,6 +57,26 @@ enum {
+ // size of the uncached DMA bounce buffer; caps the largest transfer
+ #define CTR_SDHC_BOUNCE_SIZE	(128 * 1024)
+ 
++/*
++ * Per-command debug output is only useful for one controller at a time, and
++ * enabling it on the SD card controller makes every log write produce more
++ * log lines. ctr_sdhc.debug_host=0x10122000 (or writing that value to
++ * /sys/module/ctr_sdhc/parameters/debug_host) makes only the WiFi controller
++ * verbose (printed at KERN_DEBUG, so it goes to the log, not the screen).
++ */
++static ulong debug_host;
++module_param(debug_host, ulong, 0644);
++MODULE_PARM_DESC(debug_host,
++		 "physical base of the controller to trace verbosely (0 = none)");
++
++#define sdhc_dbg(h, fmt, ...)						\
++	do {								\
++		if (debug_host && (h)->phys == debug_host)		\
++			dev_printk(KERN_DEBUG, (h)->dev, fmt, ##__VA_ARGS__); \
++		else							\
++			dev_dbg((h)->dev, fmt, ##__VA_ARGS__);		\
++	} while (0)
++
+ #define ctr_sdhc_reg16_set(h, o, v)	iowrite16((v), (h)->regs + (o))
+ #define ctr_sdhc_reg32_set(h, o, v)	iowrite32((v), (h)->regs + (o))
+ 
+@@ -82,7 +102,7 @@ static int ctr_sdhc_reset(struct ctr_sdhc *host)
+ 	 * on this unit, so route commands/data there */
+ 	portsel = (!(stat & SDHC_STAT_CARDPRESENT) &&
+ 		   (stat & SDHC_STAT_CARDPRESENT_A)) ? 1 : 0;
+-	dev_dbg(host->dev, "reset: IRQ_STAT=%08X selecting port %d\n",
++	sdhc_dbg(host, "reset: IRQ_STAT=%08X selecting port %d\n",
+ 		stat, portsel);
+ 
+ 	/* clear registers */
+@@ -324,7 +344,7 @@ static void ctr_sdhc_respend_irq(struct ctr_sdhc *host, u32 irqstat)
+ 		}
+ 	}
+ 
+-	dev_dbg(host->dev, "command IRQ complete %d %d %x\n", cmd->opcode,
++	sdhc_dbg(host, "command IRQ complete %d %d %x\n", cmd->opcode,
+ 		cmd->error, cmd->flags);
+ 
+ 	atomic_or(SDHC_CMD_DONE, &host->stat);
+@@ -333,9 +353,9 @@ static void ctr_sdhc_respend_irq(struct ctr_sdhc *host, u32 irqstat)
+ static int ctr_sdhc_card_hotplug_irq(struct ctr_sdhc *host, u32 irqstat)
+ {
+ 	if (irqstat & SDHC_STAT_CARDREMOVE)
+-		dev_dbg(host->dev, "card removed\n");
++		sdhc_dbg(host, "card removed\n");
+ 	else if (irqstat & SDHC_STAT_CARDINSERT)
+-		dev_dbg(host->dev, "card inserted\n");
++		sdhc_dbg(host, "card inserted\n");
+ 	else
+ 		return 0;
+ 
+@@ -394,7 +414,7 @@ static irqreturn_t ctr_sdhc_irq_thread(int irq, void *data)
+ 	while ((irqstat = (ctr_sdhc_irqstat_get(host) & SDHC_IRQMASK)) != 0) {
+ 		int error = 0;
+ 
+-		dev_dbg(host->dev, "IRQ status: %x\n", irqstat);
++		sdhc_dbg(host, "IRQ status: %x\n", irqstat);
+ 		ctr_sdhc_irqstat_ack(host, irqstat);
+ 
+ 		if (++loops > 64) {
+@@ -467,7 +487,7 @@ static int ctr_sdhc_get_cd(struct mmc_host *mmc)
+ 	int present = !!(stat &
+ 		(SDHC_STAT_CARDPRESENT | SDHC_STAT_CARDPRESENT_A));
+ 
+-	dev_dbg(host->dev, "get_cd: IRQ_STAT=%08X present=%d\n",
++	sdhc_dbg(host, "get_cd: IRQ_STAT=%08X present=%d\n",
+ 		stat, present);
+ 	return present;
+ }
+@@ -649,7 +669,7 @@ static int ctr_sdhc_start_request(struct ctr_sdhc *host,
+ 			return err;
+ 	}
+ 
+-	dev_dbg(host->dev, "send cmd: %d arg %08X\n", cmd->opcode, cmd->arg);
++	sdhc_dbg(host, "send cmd: %d arg %08X\n", cmd->opcode, cmd->arg);
+ 
+ 	return ctr_sdhc_send_cmdarg(host, cmd_reg, cmd->arg);
+ }
+@@ -806,6 +826,12 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
+ 
+ 	host->dev = dev;
+ 	host->mmc = mmc;
++	{
++		struct resource *res = platform_get_resource(pdev,
++							     IORESOURCE_MEM, 0);
++
++		host->phys = res ? res->start : 0;
++	}
+ 	host->sdclk = sdclk;
+ 
+ 	host->dma_chan = dma_request_chan(dev, "fifo");
+diff --git a/drivers/platform/nintendo3ds/ctr_sdhc.h b/drivers/platform/nintendo3ds/ctr_sdhc.h
+index 4bc1c64851..0e6b930b72 100644
+--- a/drivers/platform/nintendo3ds/ctr_sdhc.h
++++ b/drivers/platform/nintendo3ds/ctr_sdhc.h
+@@ -145,6 +145,9 @@ struct ctr_sdhc {
+ 	struct device *dev;
+ 	void __iomem *regs;
+ 
++	/* physical base, matched against the debug_host parameter */
++	phys_addr_t phys;
++
+ 	struct mutex lock;
+ 
+ 	/*
+-- 
+2.39.5
+

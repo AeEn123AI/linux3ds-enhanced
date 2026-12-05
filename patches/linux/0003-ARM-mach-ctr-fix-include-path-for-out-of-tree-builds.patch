@@ -1,0 +1,27 @@
+From 706cd713f4a33d7e48db6d8b7f65e8c5e1c70474 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <AeEn123AI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:20:10 +0000
+Subject: [PATCH 3/4] ARM: mach-ctr: fix include path for out-of-tree builds
+
+Since kbuild made $(src) include $(srctree), prefixing it again breaks
+O= builds.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/mach-ctr/Makefile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/arch/arm/mach-ctr/Makefile b/arch/arm/mach-ctr/Makefile
+index c0783ea62f..4b015c0237 100644
+--- a/arch/arm/mach-ctr/Makefile
++++ b/arch/arm/mach-ctr/Makefile
+@@ -1,5 +1,5 @@
+ 
+-ccflags-$(CONFIG_ARCH_MULTIPLATFORM) := -I$(srctree)/$(src)/include
++ccflags-$(CONFIG_ARCH_MULTIPLATFORM) := -I$(src)/include
+ 
+ obj-$(CONFIG_ARCH_CTR) += main_ctr.o
+ obj-$(CONFIG_ARCH_CTR) += bottom_lcd.o
+-- 
+2.39.5
+

@@ -1,0 +1,36 @@
+From e0513bbd7f8ebdd4a7b2df703f39125e1e9fc5a6 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <AeEn123AI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:16:05 +0000
+Subject: [PATCH 2/4] ARM: dts: nintendo3ds: keep the NVRAM flash disabled
+
+The SPI NVRAM holds the console's system settings and WiFi slots.
+Nothing in Linux needs it; leave it unbound so it can never be written.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/boot/dts/nintendo3ds/nintendo3ds.dtsi | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/arch/arm/boot/dts/nintendo3ds/nintendo3ds.dtsi b/arch/arm/boot/dts/nintendo3ds/nintendo3ds.dtsi
+index f7958c6923..054078e2d0 100755
+--- a/arch/arm/boot/dts/nintendo3ds/nintendo3ds.dtsi
++++ b/arch/arm/boot/dts/nintendo3ds/nintendo3ds.dtsi
+@@ -324,9 +324,15 @@ spi3: spi@10160800 {
+ 
+ 			interrupts = <GIC_SPI 0x36 IRQ_TYPE_EDGE_RISING>;
+ 
++			/*
++			 * NVRAM: holds system settings and WiFi slots. Nothing in
++			 * Linux needs it and a stray write would corrupt the
++			 * console's configuration, so keep it unbound.
++			 */
+ 			flash: nvram@1 {
+ 				compatible = "jedec,spi-nor";
+ 				reg = <1>;
++				status = "disabled";
+ 
+ 				spi-max-frequency = <524288>;
+ 			};
+-- 
+2.39.5
+

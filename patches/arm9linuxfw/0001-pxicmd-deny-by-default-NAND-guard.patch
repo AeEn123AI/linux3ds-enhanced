@@ -1,0 +1,126 @@
+From f314464fba0f2cafcc992bab028443bfa8e608c2 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <AeEn123AI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:36:10 +0000
+Subject: [PATCH] pxicmd: deny-by-default NAND guard
+
+The PXI command service lets the ARM11 read/write any ARM9 IO register,
+including the eMMC SD/MMC controller at 0x10006000. Linux no longer uses
+it, so deny every write unless the address is on an (empty) allow list,
+and deny reads of the ARM9 SD/MMC controllers. Denied commands still
+consume their argument so the FIFO protocol stays in sync.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ source/pxicmd.c | 87 ++++++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 79 insertions(+), 8 deletions(-)
+
+diff --git a/source/pxicmd.c b/source/pxicmd.c
+index 1edd8c0..bd8bbd2 100644
+--- a/source/pxicmd.c
++++ b/source/pxicmd.c
+@@ -69,6 +69,63 @@ static void pxicmd_process_mask(u32 addr, u32 size, u32 set, u32 clr)
+ 	pxicmd_iowr(addr, size, data);
+ }
+ 
++/*
++ * linux3ds-wifi NAND guard.
++ *
++ * Without this, any ARM11 code that can reach the PXI FIFO can make the ARM9
++ * read or write *any* 0x10xxxxxx register - including the SD/MMC controller
++ * at 0x10006000 that carries the system eMMC (NAND), CFG9_SDMMCCTL and the
++ * NDMA/XDMA engines that can feed it. Linux does not use this service at all
++ * any more (its PXI driver is disabled), so writes are denied by default and
++ * only addresses on the (currently empty) allow list below may be written.
++ * Reads of the ARM9 SD/MMC controllers are denied too: FIFO reads have side
++ * effects. Denied commands still consume their argument word so the PXI
++ * protocol stays in sync.
++ */
++const char pxicmd_nand_guard_tag[] = "A9LFW-NAND-GUARD-v1";
++
++struct pxicmd_range { u32 start, end; };	/* [start, end) */
++
++static const struct pxicmd_range pxicmd_write_allow[] = {
++	{ 0, 0 },	/* nothing yet - add entries only with a NAND review */
++};
++
++static const struct pxicmd_range pxicmd_read_deny[] = {
++	{ 0x10006000, 0x10008000 },	/* SD/MMC controllers 1 and 3 (ARM9) */
++};
++
++static bool pxicmd_in(const struct pxicmd_range *r, u32 n, u32 addr, u32 size)
++{
++	u32 last = addr + (1u << size) - 1;
++
++	for (u32 i = 0; i < n; i++)
++		if (r[i].end > r[i].start && last >= r[i].start && addr < r[i].end)
++			return true;
++	return false;
++}
++
++#define ARRAY_COUNT(a)	(sizeof(a) / sizeof((a)[0]))
++
++static bool pxicmd_write_ok(u32 addr, u32 size)
++{
++	if (size > PXICMD_SIZE_WORD)
++		return false;
++	/* must be entirely inside one allowed range */
++	for (u32 i = 0; i < ARRAY_COUNT(pxicmd_write_allow); i++) {
++		const struct pxicmd_range *r = &pxicmd_write_allow[i];
++		if (r->end > r->start && addr >= r->start &&
++		    addr + (1u << size) <= r->end)
++			return true;
++	}
++	return false;
++}
++
++static bool pxicmd_read_ok(u32 addr, u32 size)
++{
++	return size <= PXICMD_SIZE_WORD &&
++		!pxicmd_in(pxicmd_read_deny, ARRAY_COUNT(pxicmd_read_deny), addr, size);
++}
++
+ static void pxicmd_process_one(u32 pxicmd)
+ {
+ 	u32 reg, size, mode, addr;
+@@ -81,16 +138,30 @@ static void pxicmd_process_one(u32 pxicmd)
+ 
+ 	switch(mode) {
+ 	case PXICMD_MODE_WRITE:
+-		pxicmd_process_write(addr, size, pxi_recv(true));
+-		break;
+-	case PXICMD_MODE_READ:
+-		pxicmd_process_read(addr, size);
+-		break;
+ 	case PXICMD_MODE_IOSET:
+-		pxicmd_process_mask(addr, size, pxi_recv(true), 0);
++	case PXICMD_MODE_IOCLR: {
++		u32 arg = pxi_recv(true);
++
++		if (!pxicmd_write_ok(addr, size)) {
++			/* denied: argument consumed, nothing written. The
++			 * volatile read keeps the guard tag in the binary so
++			 * the build can verify this patch is present. */
++			(void)*(volatile const char *)pxicmd_nand_guard_tag;
++			break;
++		}
++		if (mode == PXICMD_MODE_WRITE)
++			pxicmd_process_write(addr, size, arg);
++		else if (mode == PXICMD_MODE_IOSET)
++			pxicmd_process_mask(addr, size, arg, 0);
++		else
++			pxicmd_process_mask(addr, size, 0, arg);
+ 		break;
+-	case PXICMD_MODE_IOCLR:
+-		pxicmd_process_mask(addr, size, 0, pxi_recv(true));
++	}
++	case PXICMD_MODE_READ:
++		if (pxicmd_read_ok(addr, size))
++			pxicmd_process_read(addr, size);
++		else
++			pxi_send(0xDEADBEEF, true);
+ 		break;
+ 	case PXICMD_MODE_IRQGET:
+ 		CRITICAL_BLOCK( pxi_send(virq_get_pending(), true); );
+-- 
+2.39.5
+

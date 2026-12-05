@@ -1,0 +1,34 @@
+# linux3ds-wifi: copy the WiFi (NWM) system module from SysNAND to the SD
+# card, so Linux can build the AR6014 WiFi firmware from it at boot.
+#
+# This script only READS the NAND. It writes exactly one file to the SD
+# card: 0:/linux/nwm.app (and decrypts that copy in place).
+# GodMode9 will ask to unlock SD card writing - that is expected.
+# If it EVER asks to unlock SysNAND writing, answer NO: it is not needed.
+
+set PREVIEW_MODE "linux3ds-wifi\n \nCopies the WiFi module (NWM)\nfrom SysNAND to 0:/linux/nwm.app\n \nSysNAND is only read."
+
+# SAFE_MODE NWM: 00040130-00002D03 (Old 3DS), 00040130-20002D03 (New 3DS)
+if chk $[ONTYPE] "N3DS"
+    set NWMTID "20002d03"
+else
+    set NWMTID "00002d03"
+end
+
+if find 1:/title/00040130/$[NWMTID]/content/*.app NWMAPP
+    set FOUND "1"
+elif find 1:/title/00040130/00002d02/content/*.app NWMAPP
+    set FOUND "1"
+else
+    echo "Could not find the NWM module on SysNAND.\n \nNothing was written."
+    goto end
+end
+
+if not exist 0:/linux
+    mkdir 0:/linux
+end
+cp -w -n $[NWMAPP] 0:/linux/nwm.app
+decrypt 0:/linux/nwm.app
+echo "Done!\n \n$[NWMAPP]\nwas copied to 0:/linux/nwm.app\nand decrypted.\n \nNow power off and boot Linux\n(hold START, pick linux3ds_wifi)."
+
+@end

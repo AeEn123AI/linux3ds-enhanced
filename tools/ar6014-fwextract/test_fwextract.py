@@ -6,6 +6,7 @@ pool layouts and the .code LZ compression are generated here from random
 bytes, so the extractor can be checked end to end without a console dump.
 
 usage: test_fwextract.py <ar6014-fwextract binary> [reference extract_wifi.py]
+       test_fwextract.py --make-sample <out.app> <expected-container.bin>
 
 If a reference extractor (3dslinux.org's extract_wifi.py) is given, its
 output is required to be byte-identical to ours for every positive case.
@@ -180,6 +181,11 @@ def run_ref(ref, ncch, tmp):
 
 
 def main():
+    if sys.argv[1] == "--make-sample":
+        ncch, exp = make_case(random.Random(7), "newer", True)
+        open(sys.argv[2], "wb").write(ncch)
+        open(sys.argv[3], "wb").write(exp)
+        return
     tool = os.path.abspath(sys.argv[1])
     ref = sys.argv[2] if len(sys.argv) > 2 else None
     rng = random.Random(3)

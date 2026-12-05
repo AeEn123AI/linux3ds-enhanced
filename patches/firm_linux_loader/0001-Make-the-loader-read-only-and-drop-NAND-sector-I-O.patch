@@ -1,0 +1,645 @@
+From 6fe940ad53fd3dc817e772868e72f5d76d7d7ae2 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <AeEn123AI@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 02:32:07 +0000
+Subject: [PATCH] Make the loader read-only and drop NAND sector I/O
+
+* FatFs built with _FS_READONLY=1 / _USE_WRITE=0; fs.c reduced to the
+  read helpers main.c uses. No log file is written to the SD card.
+* sdmmc_nand_readsectors/writesectors and sdmmc_sdcard_writesectors
+  removed, so no code path can write a sector anywhere.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arm9/include/common.h       |   2 +-
+ arm9/include/fatfs/diskio.h |   2 +-
+ arm9/include/fatfs/ffconf.h |   2 +-
+ arm9/include/fatfs/sdmmc.h  |   3 -
+ arm9/include/fs.h           |  63 +------
+ arm9/source/fatfs/sdmmc.c   |  54 +-----
+ arm9/source/fs.c            | 359 ++----------------------------------
+ 7 files changed, 29 insertions(+), 456 deletions(-)
+
+diff --git a/arm9/include/common.h b/arm9/include/common.h
+index d96d372..029d912 100644
+--- a/arm9/include/common.h
++++ b/arm9/include/common.h
+@@ -39,7 +39,7 @@
+ #define BUFFER_MAX_SIZE ((u32) (1 * 1024 * 1024))
+ 
+ // log file name
+-#define LOG_FILE "firm_linux_loader.log"
++/* linux3ds-wifi: no log file, the loader never writes to the SD card */
+ 
+ static inline u32 strchrcount(const char* str, char symbol) {
+     u32 count = 0;
+diff --git a/arm9/include/fatfs/diskio.h b/arm9/include/fatfs/diskio.h
+index 9ca0c7e..6a925b3 100644
+--- a/arm9/include/fatfs/diskio.h
++++ b/arm9/include/fatfs/diskio.h
+@@ -9,7 +9,7 @@
+ extern "C" {
+ #endif
+ 
+-#define _USE_WRITE	1	/* 1: Enable disk_write function */
++#define _USE_WRITE	0	/* 1: Enable disk_write function */
+ #define _USE_IOCTL	1	/* 1: Enable disk_ioctl fucntion */
+ 
+ #include "integer.h"
+diff --git a/arm9/include/fatfs/ffconf.h b/arm9/include/fatfs/ffconf.h
+index 328037e..5b18687 100644
+--- a/arm9/include/fatfs/ffconf.h
++++ b/arm9/include/fatfs/ffconf.h
+@@ -8,7 +8,7 @@
+ / Function Configurations
+ /---------------------------------------------------------------------------*/
+ 
+-#define _FS_READONLY	0
++#define _FS_READONLY	1
+ /* This option switches read-only configuration. (0:Read/Write or 1:Read-only)
+ /  Read-only configuration removes writing API functions, f_write(), f_sync(),
+ /  f_unlink(), f_mkdir(), f_chmod(), f_rename(), f_truncate(), f_getfree()
+diff --git a/arm9/include/fatfs/sdmmc.h b/arm9/include/fatfs/sdmmc.h
+index c6529ec..9f5e3de 100644
+--- a/arm9/include/fatfs/sdmmc.h
++++ b/arm9/include/fatfs/sdmmc.h
+@@ -102,10 +102,7 @@ extern "C" {
+ 	int sdmmc_sdcard_readsector(uint32_t sector_no, uint8_t *out);
+ 	int sdmmc_sdcard_readsectors(uint32_t sector_no, uint32_t numsectors, uint8_t *out);
+ 	int sdmmc_sdcard_writesector(uint32_t sector_no, const uint8_t *in);
+-	int sdmmc_sdcard_writesectors(uint32_t sector_no, uint32_t numsectors, const uint8_t *in);
+ 
+-	int sdmmc_nand_readsectors(uint32_t sector_no, uint32_t numsectors, uint8_t *out);
+-	int sdmmc_nand_writesectors(uint32_t sector_no, uint32_t numsectors, const uint8_t *in);
+ 
+ 	int sdmmc_get_cid(bool isNand, uint32_t *info);
+ 
+diff --git a/arm9/include/fs.h b/arm9/include/fs.h
+index 134f244..a4a674f 100644
+--- a/arm9/include/fs.h
++++ b/arm9/include/fs.h
+@@ -2,72 +2,11 @@
+ 
+ #include "common.h"
+ 
+-#define WORK_DIRS
+-
++/* Read-only SD card access (see fs.c). */
+ bool InitFS();
+ void DeinitFS();
+-
+-/** Work directory handling **/
+-const char* GetWorkDir();
+-
+-/** Checks if there is enough space free on the SD card **/
+-bool DebugCheckFreeSpace(size_t required);
+-
+-/** Checks path exists */
+ bool FileExists(const char* path);
+-
+-/** Opens existing files */
+ bool FileOpen(const char* path);
+-bool DebugFileOpen(const char* path);
+-
+-/** Opens new files (and creates them if they don't already exist) */
+-bool FileCreate(const char* path, bool truncate);
+-bool DebugFileCreate(const char* path, bool truncate);
+-
+-/** Copies currently opened file to destination (must provide buffer) */
+-size_t FileCopyTo(const char* dest, void* buf, size_t bufsize);
+-
+-/** Reads contents of the opened file */
+ size_t FileRead(void* buf, size_t size, size_t foffset);
+-bool DebugFileRead(void* buf, size_t size, size_t foffset);
+-
+-/** Writes to the opened file */
+-size_t FileWrite(void* buf, size_t size, size_t foffset);
+-bool DebugFileWrite(void* buf, size_t size, size_t foffset);
+-
+-/** Gets the size of the opened file */
+ size_t FileGetSize();
+-
+-/** Opens an existing directory */
+-bool DirOpen(const char* path);
+-bool DebugDirOpen(const char* path);
+-
+-/** Reads next file name to fname from opened directory,
+-    returns false if all files in directory are processed.
+-    fname needs to be allocated to fsize bytes minimum. */
+-bool DirRead(char* fname, int fsize);
+-
+-/** Get list of files under a given path **/
+-bool GetFileList(const char* path, char* list, int lsize, bool recursive, bool inc_files, bool inc_dirs);
+-
+-/** Quickly opens a secondary file, gets some data, and closes it again **/
+-size_t FileGetData(const char* path, void* buf, size_t size, size_t foffset);
+-
+-/** Quickly opens a secondary file, dumps some data, and closes it again **/
+-size_t FileDumpData(const char* path, void* buf, size_t size);
+-
+-/** Writes text to a constantly open log file **/
+-size_t LogWrite(const char* text);
+-
+-/** Gets remaining space on SD card in bytes */
+-uint64_t RemainingStorageSpace();
+-
+-/** Gets total space on SD card in bytes */
+-uint64_t TotalStorageSpace();
+-
+-/** Gets number of hidden sectors between MBR and FAT FS **/
+-uint32_t NumHiddenSectors();
+-
+ void FileClose();
+-
+-void DirClose();
+diff --git a/arm9/source/fatfs/sdmmc.c b/arm9/source/fatfs/sdmmc.c
+index f70ee40..5ee688e 100644
+--- a/arm9/source/fatfs/sdmmc.c
++++ b/arm9/source/fatfs/sdmmc.c
+@@ -226,21 +226,6 @@ static void NO_INLINE sdmmc_send_command(struct mmcdevice *ctx, uint32_t cmd, ui
+ 	}
+ }
+ 
+-int NO_INLINE sdmmc_sdcard_writesectors(uint32_t sector_no, uint32_t numsectors, const uint8_t *in)
+-{
+-	if(handelSD.isSDHC == 0) sector_no <<= 9;
+-	inittarget(&handelSD);
+-	sdmmc_write16(REG_SDSTOP,0x100);
+-#ifdef DATA32_SUPPORT
+-	sdmmc_write16(REG_SDBLKCOUNT32,numsectors);
+-	sdmmc_write16(REG_SDBLKLEN32,0x200);
+-#endif
+-	sdmmc_write16(REG_SDBLKCOUNT,numsectors);
+-	handelSD.tData = in;
+-	handelSD.size = numsectors << 9;
+-	sdmmc_send_command(&handelSD,0x52C19,sector_no);
+-	return geterror(&handelSD);
+-}
+ 
+ int NO_INLINE sdmmc_sdcard_readsectors(uint32_t sector_no, uint32_t numsectors, uint8_t *out)
+ {
+@@ -260,39 +245,7 @@ int NO_INLINE sdmmc_sdcard_readsectors(uint32_t sector_no, uint32_t numsectors,
+ 
+ 
+ 
+-int NO_INLINE sdmmc_nand_readsectors(uint32_t sector_no, uint32_t numsectors, uint8_t *out)
+-{
+-	if(handelNAND.isSDHC == 0) sector_no <<= 9;
+-	inittarget(&handelNAND);
+-	sdmmc_write16(REG_SDSTOP,0x100);
+-#ifdef DATA32_SUPPORT
+-	sdmmc_write16(REG_SDBLKCOUNT32,numsectors);
+-	sdmmc_write16(REG_SDBLKLEN32,0x200);
+-#endif
+-	sdmmc_write16(REG_SDBLKCOUNT,numsectors);
+-	handelNAND.rData = out;
+-	handelNAND.size = numsectors << 9;
+-	sdmmc_send_command(&handelNAND,0x33C12,sector_no);
+-	inittarget(&handelSD);
+-	return geterror(&handelNAND);
+-}
+ 
+-int NO_INLINE sdmmc_nand_writesectors(uint32_t sector_no, uint32_t numsectors, const uint8_t *in) //experimental
+-{
+-	if(handelNAND.isSDHC == 0) sector_no <<= 9;
+-	inittarget(&handelNAND);
+-	sdmmc_write16(REG_SDSTOP,0x100);
+-#ifdef DATA32_SUPPORT
+-	sdmmc_write16(REG_SDBLKCOUNT32,numsectors);
+-	sdmmc_write16(REG_SDBLKLEN32,0x200);
+-#endif
+-	sdmmc_write16(REG_SDBLKCOUNT,numsectors);
+-	handelNAND.tData = in;
+-	handelNAND.size = numsectors << 9;
+-	sdmmc_send_command(&handelNAND,0x52C19,sector_no);
+-	inittarget(&handelSD);
+-	return geterror(&handelNAND);
+-}
+ 
+ static uint32_t calcSDSize(uint8_t* csd, int type)
+ {
+@@ -556,6 +509,13 @@ int sdmmc_get_cid(bool isNand, uint32_t *info)
+ 	return 0;
+ }
+ 
++/*
++ * linux3ds-wifi: sector read/write for the NAND and sector write for the SD
++ * card were removed; Nand_Init() below only runs the eMMC identification and
++ * bus setup sequence (CMD0/1/2/3/9/7, SWITCH bus width / HS timing, CMD16),
++ * which touches volatile controller/card state only, exactly as boot9 and
++ * Luma do on every boot. Kept because SD init has always followed it here.
++ */
+ int sdmmc_sdcard_init()
+ {
+ 	InitSD();
+diff --git a/arm9/source/fs.c b/arm9/source/fs.c
+index ef16601..cd64be4 100644
+--- a/arm9/source/fs.c
++++ b/arm9/source/fs.c
+@@ -1,3 +1,12 @@
++/*
++ * Read-only SD card access for firm_linux_loader.
++ *
++ * linux3ds-wifi: the loader only needs to read the files under linux/ on the SD card, so
++ * FatFs is built with _FS_READONLY=1 and every write helper (file create,
++ * copy, dump, log file) is gone. The loader cannot modify the SD card, and it
++ * never had a NAND filesystem (the raw NAND sector I/O was removed from
++ * sdmmc.c as well).
++ */
+ #include "fs.h"
+ #include "draw.h"
+ 
+@@ -5,190 +14,46 @@
+ 
+ static FATFS fs;
+ static FIL file;
+-static DIR dir;
+ 
+ bool InitFS()
+ {
+-    bool ret = (f_mount(&fs, "0:", 1) == FR_OK);
+-    if (ret)
+-        f_chdir(GetWorkDir());
+-
+-    return ret;
++    return f_mount(&fs, "0:", 1) == FR_OK;
+ }
+ 
+ void DeinitFS()
+ {
+-    LogWrite(NULL);
+     f_mount(NULL, "0:", 1);
+ }
+ 
+-const char* GetWorkDir()
+-{
+-    const char* root = "/";
+-    const char* work_dirs[] = { WORK_DIRS };
+-    u32 n_dirs = sizeof(work_dirs) / sizeof(char*);
+-
+-    u32 i;
+-    for (i = 0; i < n_dirs; i++) {
+-        FILINFO fno;
+-        if ((f_stat(work_dirs[i], &fno) == FR_OK) && (fno.fattrib & AM_DIR))
+-            break;
+-    }
+-
+-    return ((i >= n_dirs) ? root : work_dirs[i]);
+-}
+-
+-bool DebugCheckFreeSpace(size_t required)
+-{
+-    if (required > RemainingStorageSpace()) {
+-        Debug("Not enough space left on SD card");
+-        return false;
+-    }
+-
+-    return true;
+-}
+-
+ bool FileExists(const char* path)
+ {
+-	FILINFO fno;
+-
+-	return f_stat(path, &fno) == FR_OK;
+-}
+-
++    FILINFO fno;
+ 
+-bool FileOpen(const char* path)
+-{
+-    unsigned flags = FA_READ | FA_WRITE | FA_OPEN_EXISTING;
+-    unsigned flags_ro = FA_READ | FA_OPEN_EXISTING;
+     if (*path == '/')
+         path++;
+-    bool ret = (f_open(&file, path, flags) == FR_OK) ||
+-        (f_open(&file, path, flags_ro) == FR_OK);
+-    f_chdir("/"); // allow root as alternative to work dir
+-    if (!ret) ret = (f_open(&file, path, flags) == FR_OK) ||
+-        (f_open(&file, path, flags_ro) == FR_OK);
+-    f_chdir(GetWorkDir());
+-    f_lseek(&file, 0);
+-    f_sync(&file);
+-    return ret;
++    return f_stat(path, &fno) == FR_OK;
+ }
+ 
+-bool DebugFileOpen(const char* path)
+-{
+-    Debug("Opening %s ...", path);
+-    if (!FileOpen(path)) {
+-        Debug("Could not open %s", path);
+-        return false;
+-    }
+-
+-    return true;
+-}
+-
+-bool FileCreate(const char* path, bool truncate)
++bool FileOpen(const char* path)
+ {
+-    if (!truncate && FileOpen(path))
+-        return true;
+-    unsigned flags = FA_READ | FA_WRITE;
+-    flags |= truncate ? FA_CREATE_ALWAYS : FA_OPEN_ALWAYS;
+     if (*path == '/')
+         path++;
+-    bool ret = (f_open(&file, path, flags) == FR_OK);
+-    f_lseek(&file, 0);
+-    f_sync(&file);
+-    return ret;
+-}
+-
+-bool DebugFileCreate(const char* path, bool truncate) {
+-    Debug("%s %s ...", truncate ? "Creating" : "Opening", path);
+-    if (!FileCreate(path, truncate)) {
+-        Debug("Could not create %s", path);
++    if (f_open(&file, path, FA_READ | FA_OPEN_EXISTING) != FR_OK)
+         return false;
+-    }
+-
+-    return true;
+-}
+-
+-size_t FileCopyTo(const char* dest, void* buf, size_t bufsize)
+-{
+-    unsigned flags = FA_READ | FA_WRITE | FA_CREATE_ALWAYS;
+-    size_t fsize = f_size(&file);
+-    size_t result = fsize;
+-    FIL dfile;
+-    // make sure the containing folder exists
+-    char tmp[256] = { 0 };
+-    strncpy(tmp, dest, sizeof(tmp) - 1);
+-    for (char* p = tmp + 1; *p; p++) {
+-        if (*p == '/') {
+-            char s = *p;
+-            *p = 0;
+-            f_mkdir(tmp);
+-            *p = s;
+-        }
+-    }
+-    // do the actual copying
+-    if (f_open(&dfile, dest, flags) != FR_OK)
+-        return 0;
+-    f_lseek(&dfile, 0);
+-    f_sync(&dfile);
+     f_lseek(&file, 0);
+-    f_sync(&file);
+-    for (size_t pos = 0; pos < fsize; pos += bufsize) {
+-        UINT bytes_read = 0;
+-        UINT bytes_written = 0;
+-        ShowProgress(pos, fsize);
+-        if ((f_read(&file, buf, bufsize, &bytes_read) != FR_OK) ||
+-            (f_write(&dfile, buf, bytes_read, &bytes_written) != FR_OK) ||
+-            (bytes_read != bytes_written)) {
+-            result = 0;
+-            break;
+-        }
+-    }
+-    ShowProgress(0, 0);
+-    f_close(&dfile);
+-    return result;
++    return true;
+ }
+ 
+ size_t FileRead(void* buf, size_t size, size_t foffset)
+-{if (size == 0)
+-        return 0;
++{
+     UINT bytes_read = 0;
+-    f_lseek(&file, foffset);
+-    if (f_read(&file, buf, size, &bytes_read) != FR_OK)
+-        return 0;
+-    return bytes_read;
+-}
+-
+-bool DebugFileRead(void* buf, size_t size, size_t foffset) {
+-    size_t bytesRead = FileRead(buf, size, foffset);
+-    if(bytesRead != size) {
+-        Debug("File too small or SD failure");
+-        return false;
+-    }
+ 
+-    return true;
+-}
+-
+-size_t FileWrite(void* buf, size_t size, size_t foffset)
+-{
+     if (size == 0)
+         return 0;
+-    UINT bytes_written = 0;
+     f_lseek(&file, foffset);
+-    if (f_write(&file, buf, size, &bytes_written) != FR_OK)
++    if (f_read(&file, buf, size, &bytes_read) != FR_OK)
+         return 0;
+-    f_sync(&file);
+-    return bytes_written;
+-}
+-
+-bool DebugFileWrite(void* buf, size_t size, size_t foffset)
+-{
+-    size_t bytesWritten = FileWrite(buf, size, foffset);
+-    if(bytesWritten != size) {
+-        Debug("SD failure or SD full");
+-        return false;
+-    }
+-
+-    return true;
++    return bytes_read;
+ }
+ 
+ size_t FileGetSize()
+@@ -200,191 +65,3 @@ void FileClose()
+ {
+     f_close(&file);
+ }
+-
+-bool DirOpen(const char* path)
+-{
+-    return (f_opendir(&dir, path) == FR_OK);
+-}
+-
+-bool DebugDirOpen(const char* path)
+-{
+-    Debug("Opening %s ...", path);
+-    if (!DirOpen(path)) {
+-        Debug("Could not open %s!", path);
+-        return false;
+-    }
+-
+-    return true;
+-}
+-
+-bool DirRead(char* fname, int fsize)
+-{
+-    FILINFO fno;
+-    bool ret = false;
+-    while (f_readdir(&dir, &fno) == FR_OK) {
+-        if (fno.fname[0] == 0) break;
+-        if ((fno.fname[0] != '.') && !(fno.fattrib & AM_DIR)) {
+-            strncpy(fname, fno.fname, fsize - 1);
+-            ret = true;
+-            break;
+-        }
+-    }
+-    return ret;
+-}
+-
+-void DirClose()
+-{
+-    f_closedir(&dir);
+-}
+-
+-bool GetFileListWorker(char** list, int* lsize, char* fpath, int fsize, bool recursive, bool inc_files, bool inc_dirs)
+-{
+-    DIR pdir;
+-    FILINFO fno;
+-    char* fname = fpath + strnlen(fpath, fsize - 1);
+-    bool ret = false;
+-
+-    if (f_opendir(&pdir, fpath) != FR_OK)
+-        return false;
+-    (fname++)[0] = '/';
+-
+-    while (f_readdir(&pdir, &fno) == FR_OK) {
+-        if ((strncmp(fno.fname, ".", 2) == 0) || (strncmp(fno.fname, "..", 3) == 0))
+-            continue; // filter out virtual entries
+-        strncpy(fname, fno.fname, (fsize - 1) - (fname - fpath));
+-        if (fno.fname[0] == 0) {
+-            ret = true;
+-            break;
+-        } else if ((inc_files && !(fno.fattrib & AM_DIR)) || (inc_dirs && (fno.fattrib & AM_DIR))) {
+-            snprintf(*list, *lsize, "%s\n", fpath);
+-            for(;(*list)[0] != '\0' && (*lsize) > 1; (*list)++, (*lsize)--);
+-            if ((*lsize) <= 1) break;
+-        }
+-        if (recursive && (fno.fattrib & AM_DIR)) {
+-            if (!GetFileListWorker(list, lsize, fpath, fsize, recursive, inc_files, inc_dirs))
+-                break;
+-        }
+-    }
+-    f_closedir(&pdir);
+-
+-    return ret;
+-}
+-
+-bool GetFileList(const char* path, char* list, int lsize, bool recursive, bool inc_files, bool inc_dirs)
+-{
+-    char fpath[256]; // 256 is the maximum length of a full path
+-    strncpy(fpath, path, 256);
+-    return GetFileListWorker(&list, &lsize, fpath, 256, recursive, inc_files, inc_dirs);
+-}
+-
+-size_t FileGetData(const char* path, void* buf, size_t size, size_t foffset)
+-{
+-    unsigned flags = FA_READ | FA_OPEN_EXISTING;
+-    FIL tmp_file;
+-    if (*path == '/')
+-        path++;
+-    bool exists = (f_open(&tmp_file, path, flags) == FR_OK);
+-    if (!exists) { // this allows root as alternative to work dir
+-        f_chdir("/"); // temporarily change the current directory
+-        exists = (f_open(&tmp_file, path, flags) == FR_OK);
+-        f_chdir(GetWorkDir());
+-    }
+-    if (exists) {
+-        UINT bytes_read = 0;
+-        bool res = false;
+-        f_lseek(&tmp_file, foffset);
+-        f_sync(&tmp_file);
+-        res = (f_read(&tmp_file, buf, size, &bytes_read) == FR_OK);
+-        f_close(&tmp_file);
+-        return (res) ? bytes_read : 0;
+-    }
+-
+-    return 0;
+-}
+-
+-size_t FileDumpData(const char* path, void* buf, size_t size)
+-{
+-    unsigned flags = FA_WRITE | FA_CREATE_ALWAYS;
+-    FIL tmp_file;
+-    UINT bytes_written = 0;;
+-    bool res = false;
+-    if (*path == '/')
+-        path++;
+-    if (f_open(&tmp_file, path, flags) != FR_OK)
+-        return 0;
+-    f_lseek(&tmp_file, 0);
+-    f_sync(&tmp_file);
+-    res = (f_write(&tmp_file, buf, size, &bytes_written) == FR_OK);
+-    f_close(&tmp_file);
+-
+-    return (res) ? bytes_written : 0;
+-}
+-
+-size_t LogWrite(const char* text)
+-{
+-    #ifdef LOG_FILE
+-    static FIL lfile;
+-    static bool lready = false;
+-    static size_t lstart = 0;
+-
+-    if ((text == NULL) && lready) {
+-        f_close(&lfile);
+-        lready = false;
+-        return lstart; // return the current log start
+-    } else if (text == NULL) {
+-        return 0;
+-    }
+-
+-    if (!lready) {
+-        unsigned flags = FA_READ | FA_WRITE | FA_OPEN_ALWAYS;
+-        lready = (f_open(&lfile, LOG_FILE, flags) == FR_OK);
+-        if (!lready) return 0;
+-        lstart = f_size(&lfile);
+-        f_lseek(&lfile, lstart);
+-        f_sync(&lfile);
+-    }
+-
+-    const char newline = '\n';
+-    UINT bytes_written;
+-    UINT tlen = strnlen(text, 128);
+-    f_write(&lfile, text, tlen, &bytes_written);
+-    if (bytes_written != tlen) return 0;
+-    f_write(&lfile, &newline, 1, &bytes_written);
+-    if (bytes_written != 1) return 0;
+-
+-    return f_size(&lfile); // return the current position
+-    #else
+-    return 0;
+-    #endif
+-}
+-
+-static uint64_t ClustersToBytes(FATFS* fs, DWORD clusters)
+-{
+-    uint64_t sectors = clusters * fs->csize;
+-    #if _MAX_SS != _MIN_SS
+-    return sectors * fs->ssize;
+-    #else
+-    return sectors * _MAX_SS;
+-    #endif
+-}
+-
+-uint64_t RemainingStorageSpace()
+-{
+-    DWORD free_clusters;
+-    FATFS *fs2;
+-    FRESULT res = f_getfree("0:", &free_clusters, &fs2);
+-    if (res)
+-        return -1;
+-
+-    return ClustersToBytes(&fs, free_clusters);
+-}
+-
+-uint64_t TotalStorageSpace()
+-{
+-    return ClustersToBytes(&fs, fs.n_fatent - 2);
+-}
+-
+-uint32_t NumHiddenSectors()
+-{
+-    return (fs.volbase > 0) ? (uint32_t) fs.volbase - 1 : 0;
+-}
+-- 
+2.39.5
+
