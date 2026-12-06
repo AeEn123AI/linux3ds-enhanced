@@ -106,8 +106,9 @@ The current keyboard lives in the touchscreen driver
 The top LCD has a parallax barrier; the loader already runs it in 800x240
 "wide mode", and the PDC has separate left/right framebuffer address
 registers (`0x10400468/46C` left, `0x10400494/498` right) plus the 3D enable
-bit in the format register. The 3D slider position is readable through the
-MCU (register 0x08) and the barrier is switched on via the LCD/MCU.
+bit in the format register. The 3D slider position is readable from the MCU (3dbrew lists it as an
+MCU I2C register; verify before use) and the barrier is switched via the
+LCD controller.
 
 * **Kernel interface:** expose left and right top framebuffers separately
   (e.g. `fb0` = left 400x240, `fb2` = right 400x240, or one 800x240 side-by-

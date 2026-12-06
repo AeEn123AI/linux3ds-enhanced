@@ -280,26 +280,54 @@ on state change):
 | **`R`** | Toggle `ABC` ↔ `SYM` keyboard page |
 
 **If it hangs, panics, or the screens stay dark after firmlaunch:** watch the
-3DS **notification LED** (right hinge) for early loader sign-of-life:
+3DS **notification LED** (right hinge):
 
-| LED color | Loader stage |
+| LED color | Stage |
 |---|---|
 | Off (no flash) | Failed before `firm_linux_loader` ARM9 entry (Luma/wrapper stage) |
 | **Blue** | ARM9 entered; waiting for ARM11 GIC/SMP/L2C/LCD init |
 | **Cyan** | ARM11 ready (`SYNC_FB_RDY`); I2C LCD + backlight init finished |
 | **Magenta** | ARM11 timed out (~4 s); ARM9 still mounts SD to log `ERR_A11_TIMEOUT` |
 | **Yellow** | SD mounted; reading `zImage` / DTB / `initramfs` / `arm9linuxfw` |
-| **Green** | Handoff to Linux (`06_HANDOFF_LINUX`); cleared once `S05sd` runs |
+| **Green** | Handoff to Linux (`06_HANDOFF_LINUX`) |
 | **Red** | Loader file/SD error (details saved in `/linux/boot_trace.txt`) |
+| *Seamless boots only, after Green:* | |
+| **Violet** | kernel decompressor running |
+| **White** | kernel entered (`head.S`, MMU still off) |
+| **Orange** | early kernel setup (memory, console, IRQs) |
+| **Sky blue** | devices being created (`init_machine`) |
+| **Mint** | kernel asked for the SD card: trace saved, ARM9 releases the card |
+| **Green** again | SD card handed to Linux; turns off when `S05sd` runs |
 
-Wait ~2–3 minutes (so SD logs flush if Linux booted with dark backlights), take
-a photo of the top screen if text is visible, then hold **POWER** for 5 seconds.
-Power on normally back to HOME and open **linux3ds-enhanced** (it auto-restores or removes
-`/luma/agb.firm` on startup, logs the last `/linux/boot_trace.txt` line into
-`/linux/logs/launcher.log`, and lets you read logs under *Tools → View Last Boot
-Log*). If firmlaunch itself shows a Luma error or dark screen with no new log
-folder, try `START+POWER` -> `linux3ds_enhanced` and send both
-`/linux/logs/launcher.log` and `/linux/boot_trace.txt`.
+On seamless boots the ARM9 loader keeps recording the kernel's progress and
+its early log to `/linux/boot_trace.txt` until the kernel's SD driver asks
+for the card, so even a hang with garbled screens leaves a trace.
+
+Wait ~1 minute, note the **last LED colour** and take a photo of both screens,
+then hold **POWER** for 5 seconds. Power on normally back to HOME and open
+**linux3ds-enhanced**: it restores/removes `/luma/agb.firm` and **decodes the
+trace** into `/linux/logs/boot_trace_last.txt` (also the *boot trace* tab
+under *Tools → View Last Boot Log*, and a summary line in
+`/linux/logs/launcher.log`). A later `START+POWER` boot no longer overwrites
+the seamless data (it has its own slot in the file).
+
+### Seamless-boot test for this build (please do in this order)
+
+1. Install the new CIA over the old one with FBI, open **linux3ds-enhanced**
+   once (it updates the SD files; the Luma payload is now
+   `linux3ds_enhanced.firm`, the old `linux3ds_wifi.firm` is removed).
+2. *Boot* tab: **Start Screen = Console**, **Boot Mode = Shell**. Tap
+   **BOOT LINUX**.
+3. Watch the LED and both screens. Expected if the fix works: loader text,
+   then the Linux console and the keyboard, LED off.
+4. Whatever happens, after ~1 minute (hold POWER if it hung) open the
+   launcher again and send back:
+   * `/linux/boot_trace.txt` and `/linux/logs/boot_trace_last.txt`
+   * `/linux/logs/launcher.log`
+   * the newest `/linux/logs/NNN/` folder if one was created
+   * last LED colour + photo of the screens
+5. Only after that, a `START+POWER` → `linux3ds_enhanced` boot to check the
+   chainloader path still works (it should be unchanged).
 
 ---
 
@@ -316,6 +344,7 @@ Extract `linux3ds-enhanced-sd.zip` to the **root** of the SD card:
 /linux/nintendo3ds_ctr.dtb            device tree, Old 3DS
 /linux/arm9linuxfw.bin                ARM9 helper (with the NAND guard)
 /linux/initramfs.cpio.gz              root filesystem (in RAM)
+/linux/desktop.sqfs                   web browser + fonts (only mounted in Browser mode)
 /linux/config.txt                     settings
 /linux/wpa_supplicant.conf.example    WiFi settings template
 /linux/BUILD-INFO.txt                 versions + checksums
@@ -360,7 +389,8 @@ Last Boot Log*), or copy them over FTP / PC:
 | `wpa_supplicant.log` | `wpa_supplicant` debug output (no keys/passwords) |
 | `monitor.log` | once-a-minute link status after the test completes |
 | `agb_cleanup.log` | `/luma/agb.firm` backup-restore / cleanup outcome on boot |
-| `boot_trace.txt` | snapshot of ARM9 loader's 512-byte `/linux/boot_trace.txt` breadcrumb |
+| `boot_trace.txt` | snapshot of the loader's `/linux/boot_trace.txt` breadcrumbs (40 sectors: latest, seamless, chainload, kernel watcher, kernel log ring) |
+| `../boot_trace_last.txt` | the same, decoded by the launcher |
 | `../launcher.log` | redacted setup/launch diagnostics from the CIA launcher |
 
 | `summary.txt` key | good | if not |

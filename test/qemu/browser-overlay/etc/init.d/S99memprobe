@@ -1,0 +1,21 @@
+#!/bin/sh
+# QEMU browser test only: record RAM use before/after NetSurf starts.
+[ "$1" = start ] || exit 0
+(
+	. /usr/lib/linux3ds/common.sh
+	out=$SDL/logs/mem.txt
+	{ echo "== before browser"; free; } > /tmp/mem.txt
+	sleep 45
+	{
+		echo "== browser running (45 s after boot scripts)"
+		free
+		grep -E 'MemTotal|MemFree|MemAvailable|Cached|Shmem|Slab' /proc/meminfo
+		for p in $(pidof netsurf-fb); do
+			echo "netsurf-fb pid $p:"; grep -E 'VmPeak|VmRSS|RssAnon|RssFile' /proc/$p/status
+		done
+		echo "mounts:"; grep -E 'squashfs|overlay' /proc/mounts
+		echo "browser.log:"; cat "$LOGDIR/browser.log" 2>/dev/null
+	} >> /tmp/mem.txt
+	cp /tmp/mem.txt "$out"; sync
+	echo "memprobe done" > /dev/console
+) < /dev/null > /dev/null 2>&1 &
