@@ -31,6 +31,7 @@ void l3ds_settings_defaults(L3dsSettings *s)
 	s->cmdline_extra[0] = '\0';
 	s->console_font = L3DS_FONT_DEFAULT;
 	s->bottom_mode = L3DS_BOTTOM_OSK;
+	s->ui_mode = L3DS_UI_CONSOLE;
 	s->brightness = 0; /* keep Horizon brightness */
 	s->ssh_enable = true;
 	s->root_password[0] = '\0';
@@ -127,6 +128,9 @@ static void parse_kv_file(const char *path, bool is_config_txt, L3dsSettings *s)
 			int iv = atoi(v);
 			if (iv >= 0 && iv < L3DS_FONT_COUNT)
 				s->console_font = (L3dsConsoleFont)iv;
+		} else if (strcasecmp(k, "ui_mode") == 0) {
+			s->ui_mode = (strcasecmp(v, "browser") == 0 || atoi(v) == 1)
+					     ? L3DS_UI_BROWSER : L3DS_UI_CONSOLE;
 		} else if (strcasecmp(k, "bottom_mode") == 0) {
 			if (strcasecmp(v, "status") == 0 || atoi(v) == 1)
 				s->bottom_mode = L3DS_BOTTOM_STATUS;
@@ -193,6 +197,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		"cmdline_extra=%s\n"
 		"\n"
 		"[screen]\n"
+		"ui_mode=%s\n"
 		"console_font=%d\n"
 		"bottom_mode=%s\n"
 		"brightness=%d\n"
@@ -215,6 +220,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		s->wifi_debug,
 		s->redact_scan ? 1 : 0,
 		s->cmdline_extra,
+		l3ds_ui_cfgval(s->ui_mode),
 		(int)s->console_font,
 		l3ds_bottom_cfgval(s->bottom_mode),
 		s->brightness,
@@ -274,6 +280,9 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"APPLY_STATIC_IP=%d\n"
 		"APPLY_PROXY=%d\n"
 		"\n"
+		"# Start screen: console (text + keyboard) or browser (NetSurf)\n"
+		"UI_MODE=%s\n"
+		"\n"
 		"# Bottom screen mode: osk, status, dim\n"
 		"BOTTOM_MODE=%s\n"
 		"\n"
@@ -291,6 +300,7 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		s->country,
 		s->apply_static_ip ? 1 : 0,
 		s->apply_proxy ? 1 : 0,
+		l3ds_ui_cfgval(s->ui_mode),
 		l3ds_bottom_cfgval(s->bottom_mode),
 		s->ssh_enable ? 1 : 0,
 		safe_pw);
@@ -331,6 +341,16 @@ const char *l3ds_bottom_label(L3dsBottomMode m)
 	case L3DS_BOTTOM_DIM:    return "Dim / quiet";
 	default:                 return "Touch keyboard";
 	}
+}
+
+const char *l3ds_ui_label(L3dsUiMode m)
+{
+	return m == L3DS_UI_BROWSER ? "Web browser" : "Console";
+}
+
+const char *l3ds_ui_cfgval(L3dsUiMode m)
+{
+	return m == L3DS_UI_BROWSER ? "browser" : "console";
 }
 
 const char *l3ds_bottom_cfgval(L3dsBottomMode m)

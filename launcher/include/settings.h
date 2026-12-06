@@ -29,6 +29,12 @@ typedef enum {
 	L3DS_BOTTOM_COUNT
 } L3dsBottomMode;
 
+typedef enum {
+	L3DS_UI_CONSOLE = 0,       /* text console + touch keyboard */
+	L3DS_UI_BROWSER,           /* NetSurf web browser on the top screen */
+	L3DS_UI_COUNT
+} L3dsUiMode;
+
 typedef struct {
 	/* WiFi */
 	L3dsWifiSlotSelection wifi_slot;
@@ -47,6 +53,7 @@ typedef struct {
 	char cmdline_extra[192];
 
 	/* Screen */
+	L3dsUiMode ui_mode;        /* UI_MODE=console|browser */
 	L3dsConsoleFont console_font;
 	L3dsBottomMode bottom_mode;
 	int brightness;            /* 0 = keep Horizon level, 1..5 */
@@ -91,6 +98,8 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 const char *l3ds_font_label(L3dsConsoleFont f);
 const char *l3ds_font_bootarg(L3dsConsoleFont f);
 const char *l3ds_bottom_label(L3dsBottomMode m);
+const char *l3ds_ui_label(L3dsUiMode m);
+const char *l3ds_ui_cfgval(L3dsUiMode m);
 const char *l3ds_bottom_cfgval(L3dsBottomMode m);
 const char *l3ds_slot_sel_label(L3dsWifiSlotSelection sel);
 

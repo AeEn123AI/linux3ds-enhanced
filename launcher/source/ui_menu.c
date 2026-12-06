@@ -74,7 +74,7 @@ static int tab_item_count(L3dsMenuTab tab)
 {
 	switch (tab) {
 	case L3DS_TAB_WIFI:  return 7;
-	case L3DS_TAB_BOOT:  return 9;
+	case L3DS_TAB_BOOT:  return 10;
 	case L3DS_TAB_SSH:   return 6;
 	case L3DS_TAB_TOOLS: return 7;
 	default:             return 0;
@@ -126,8 +126,12 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 			*val_col = s->scan_only ? COL_AMBER : COL_TEXT_MUTED;
 			break;
 		}
+	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
+		snprintf(label, lcap, "Start Screen");
+		snprintf(val, vcap, "%s", l3ds_ui_label(s->ui_mode));
+		*val_col = s->ui_mode == L3DS_UI_BROWSER ? COL_SKY : COL_EMERALD_LT;
 	} else if (tab == L3DS_TAB_BOOT) {
-		switch (idx) {
+		switch (idx - 1) {
 		case 0:
 			snprintf(label, lcap, "Boot Mode");
 			snprintf(val, vcap, "%s",
@@ -417,7 +421,8 @@ static void draw_top_boot_panel(const L3dsAppState *app, L3dsSurface *top)
 		 s->log_level, s->wifi_debug);
 	ui_draw_text(top, 22, 94, L3DS_FONT_SM, COL_TEXT_SUB, line);
 
-	snprintf(line, sizeof(line), "Font: %-16s  Bottom: %s",
+	snprintf(line, sizeof(line), "Start: %-9s Font: %-12.12s Bottom: %s",
+		 s->ui_mode == L3DS_UI_BROWSER ? "Browser" : "Console",
 		 l3ds_font_label(s->console_font),
 		 l3ds_bottom_label(s->bottom_mode));
 	ui_draw_text(top, 22, 109, L3DS_FONT_SM, COL_TEXT_SUB, line);
@@ -1211,8 +1216,14 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			settings_dirty = true;
 			break;
 		}
+	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
+		s->ui_mode = (L3dsUiMode)(((int)s->ui_mode + L3DS_UI_COUNT + dir) % L3DS_UI_COUNT);
+		settings_dirty = true;
+		set_toast(app, COL_SKY, s->ui_mode == L3DS_UI_BROWSER
+			  ? "Linux will open the web browser (SELECT+START quits)."
+			  : "Linux will start at the text console.");
 	} else if (tab == L3DS_TAB_BOOT) {
-		switch (idx) {
+		switch (idx - 1) {
 		case 0:
 			s->boot_mode = (s->boot_mode == L3DS_BOOT_AUTO_WIFI)
 					       ? L3DS_BOOT_SHELL_ONLY

@@ -14,6 +14,11 @@ cp "$OUT/boot/linux3ds_enhanced.firm" "$SDP/luma/payloads/"
 cp "$OUT/boot/arm9linuxfw.bin" "$SDP/linux/"
 cp "$KOUT/arch/arm/boot/zImage" "$SDP/linux/"
 cp "$INITRD" "$SDP/linux/initramfs.cpio.gz"
+# Browser/Desktop mode files (loop-mounted from the SD card, never in RAM
+# as a whole): see rootfs/br2-external/board/linux3ds/split-desktop.sh
+if [ -f "$OUT/buildroot/images/desktop.sqfs" ]; then
+	cp "$OUT/buildroot/images/desktop.sqfs" "$SDP/linux/"
+fi
 
 # firm_linux_loader puts the initramfs at 0x27800000 and the DTs reserve
 # 8 MiB there; tell the kernel the exact size, and boot from it.

@@ -100,3 +100,24 @@ The current keyboard lives in the touchscreen driver
   Native ARM11 code could in theory run directly (same CPU), so it would be
   more like a Horizon compatibility layer than a full emulator. Very much a
   "later, for fun" item.
+
+## 7. 3D slider / stereo top screen (Alfie, 2026-12-05, low priority, not started)
+
+The top LCD has a parallax barrier; the loader already runs it in 800x240
+"wide mode", and the PDC has separate left/right framebuffer address
+registers (`0x10400468/46C` left, `0x10400494/498` right) plus the 3D enable
+bit in the format register. The 3D slider position is readable through the
+MCU (register 0x08) and the barrier is switched on via the LCD/MCU.
+
+* **Kernel interface:** expose left and right top framebuffers separately
+  (e.g. `fb0` = left 400x240, `fb2` = right 400x240, or one 800x240 side-by-
+  side fb), a sysfs/ioctl knob to switch the parallax barrier + PDC stereo
+  mode, and the slider position as an input `ABS_*` axis or sysfs value.
+  A DRM driver (top screen as a CRTC with two planes) would be the clean way.
+* **Userspace:** stereo needs userspace support. Options: SDL/DRM apps that
+  render side-by-side and let the kernel split it; a small compositor flag;
+  NetSurf/other fb apps stay 2D. There is **no Mesa driver for the PICA200
+  GPU**, so any 3D is software GL (llvmpipe/softpipe are too heavy for
+  ARM11; TinyGL-style software renderers are the realistic choice), and a
+  Mesa patch would only be about presenting stereo pairs, not acceleration.
+* Keep 2D the default; stereo only when an app asks for it.
