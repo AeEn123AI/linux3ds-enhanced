@@ -1,0 +1,4 @@
+#!/bin/sh
+# Leave the desktop (same as SELECT+START): stopping ctr-xbridge makes
+# /usr/bin/desktop shut X down and return to the console.
+for p in $(pidof ctr-xbridge); do kill "$p"; done

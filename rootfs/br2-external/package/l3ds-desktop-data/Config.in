@@ -1,0 +1,6 @@
+config BR2_PACKAGE_L3DS_DESKTOP_DATA
+	bool "l3ds-desktop-data"
+	depends on BR2_PACKAGE_XFCE4_PANEL
+	help
+	  Xfce session script, compact GTK theme and small-screen
+	  defaults for the 400x240 3DS top screen.

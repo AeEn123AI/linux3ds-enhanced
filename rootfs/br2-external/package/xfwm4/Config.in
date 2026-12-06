@@ -1,0 +1,13 @@
+config BR2_PACKAGE_XFWM4
+	bool "xfwm4"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_LIBXFCE4UI
+	select BR2_PACKAGE_XFCONF
+	select BR2_PACKAGE_LIBWNCK3
+	select BR2_PACKAGE_XLIB_LIBXINERAMA
+	select BR2_PACKAGE_XLIB_LIBXRANDR
+	select BR2_PACKAGE_XLIB_LIBXRENDER
+	help
+	  Xfce window manager (compositor disabled).
+
+	  https://www.xfce.org

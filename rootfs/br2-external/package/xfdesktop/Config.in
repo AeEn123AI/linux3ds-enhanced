@@ -1,0 +1,13 @@
+config BR2_PACKAGE_XFDESKTOP
+	bool "xfdesktop"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_LIBXFCE4UI
+	select BR2_PACKAGE_XFCONF
+	select BR2_PACKAGE_EXO
+	select BR2_PACKAGE_GARCON
+	select BR2_PACKAGE_LIBXFCE4WINDOWING
+	select BR2_PACKAGE_LIBYAML
+	help
+	  Xfce desktop (backdrop, icons, root menu).
+
+	  https://www.xfce.org

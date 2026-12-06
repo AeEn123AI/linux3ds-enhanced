@@ -42,7 +42,9 @@ for f in zImage initramfs.cpio.gz arm9linuxfw.bin nintendo3ds_ctr.dtb nintendo3d
          config.txt wpa_supplicant.conf.example BUILD-INFO.txt; do
 	cp "$SDP/linux/$f" "$STAGE/linux/"
 done
-[ -f "$SDP/linux/desktop.sqfs" ] && cp "$SDP/linux/desktop.sqfs" "$STAGE/linux/"
+for img in desktop.sqfs xfce.sqfs; do
+	[ -f "$SDP/linux/$img" ] && cp "$SDP/linux/$img" "$STAGE/linux/"
+done
 cp "$SDP/gm9/scripts/linux3ds_dump_nwm.gm9" "$STAGE/gm9/"
 
 # 3. Generate versioned SHA-256 manifest.txt
@@ -68,6 +70,8 @@ add_manifest() {
 	add_manifest update linux/arm9linuxfw.bin            linux/arm9linuxfw.bin
 	[ -f "$STAGE/linux/desktop.sqfs" ] && \
 	add_manifest update linux/desktop.sqfs               linux/desktop.sqfs
+	[ -f "$STAGE/linux/xfce.sqfs" ] && \
+	add_manifest update linux/xfce.sqfs                  linux/xfce.sqfs
 	add_manifest update linux/nintendo3ds_ctr.dtb        linux/nintendo3ds_ctr.dtb
 	add_manifest update linux/nintendo3ds_ktr.dtb        linux/nintendo3ds_ktr.dtb
 	add_manifest update linux/wpa_supplicant.conf.example linux/wpa_supplicant.conf.example

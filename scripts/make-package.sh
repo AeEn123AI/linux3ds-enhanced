@@ -16,9 +16,11 @@ cp "$KOUT/arch/arm/boot/zImage" "$SDP/linux/"
 cp "$INITRD" "$SDP/linux/initramfs.cpio.gz"
 # Browser/Desktop mode files (loop-mounted from the SD card, never in RAM
 # as a whole): see rootfs/br2-external/board/linux3ds/split-desktop.sh
-if [ -f "$OUT/buildroot/images/desktop.sqfs" ]; then
-	cp "$OUT/buildroot/images/desktop.sqfs" "$SDP/linux/"
-fi
+for img in desktop.sqfs xfce.sqfs; do
+	if [ -f "$OUT/buildroot/images/$img" ]; then
+		cp "$OUT/buildroot/images/$img" "$SDP/linux/"
+	fi
+done
 
 # firm_linux_loader puts the initramfs at 0x27800000 and the DTs reserve
 # 8 MiB there; tell the kernel the exact size, and boot from it.

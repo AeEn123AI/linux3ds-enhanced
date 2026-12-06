@@ -1,0 +1,11 @@
+config BR2_PACKAGE_L3DS_GL_DISPATCH
+	bool "libGL dispatch only (no GL driver)"
+	depends on BR2_PACKAGE_XORG7
+	select BR2_PACKAGE_LIBGLVND
+	select BR2_PACKAGE_LIBGLVND_DISPATCH_GL
+	help
+	  The 3DS has no usable OpenGL driver under Linux (simplefb
+	  only). GTK 3's X11 backend in buildroot still wants a libGL
+	  provider, so this installs only the libglvnd dispatch library;
+	  GL calls fail at runtime and GTK falls back to cairo software
+	  rendering, which is all the desktop uses.

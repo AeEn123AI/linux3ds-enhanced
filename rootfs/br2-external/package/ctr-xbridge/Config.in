@@ -1,0 +1,12 @@
+config BR2_PACKAGE_CTR_XBRIDGE
+	bool "ctr-xbridge"
+	depends on BR2_PACKAGE_XORG7
+	select BR2_PACKAGE_XLIB_LIBX11
+	select BR2_PACKAGE_XLIB_LIBXTST
+	select BR2_PACKAGE_XLIB_LIBXDAMAGE
+	select BR2_PACKAGE_XLIB_LIBXFIXES
+	help
+	  Shows an Xvfb screen on the Nintendo 3DS top framebuffer
+	  (rotated, 2x horizontal pixels for the 800x240 wide mode) and
+	  feeds it the 3DS touchscreen, buttons, circle pad and the
+	  ctr-osk keyboard through XTEST.

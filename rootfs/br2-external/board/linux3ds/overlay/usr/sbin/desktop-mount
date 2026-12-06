@@ -1,38 +1,70 @@
 #!/bin/sh
-# Mount /linux/desktop.sqfs (read-only, loop) and overlay it on /usr.
-#   desktop-mount          mount (idempotent)
-#   desktop-mount -u       unmount (stops the browser first)
+# Mount the SD-card squashfs images read-only and overlay them on /usr.
+#   desktop-mount          browser files (/linux/desktop.sqfs)
+#   desktop-mount xfce     browser + Xfce desktop (/linux/xfce.sqfs on top)
+#   desktop-mount -u       unmount everything (stops the browser first)
 . /usr/lib/linux3ds/common.sh
 IMG=${DESKTOP_IMG:-$SDL/desktop.sqfs}
+XIMG=${XFCE_IMG:-$SDL/xfce.sqfs}
 MNT=/run/desktop
+XMNT=/run/xfce
+
+umount_all() {
+	grep -q " /usr overlay " /proc/mounts && { umount /usr 2>/dev/null || umount -l /usr; }
+	for m in "$XMNT" "$MNT"; do
+		grep -q " $m " /proc/mounts && { umount "$m" 2>/dev/null || umount -l "$m"; }
+	done
+}
 
 if [ "${1:-}" = "-u" ]; then
 	for p in $(pidof netsurf netsurf-fb 2>/dev/null); do kill "$p" 2>/dev/null; done
 	sleep 0.3
-	grep -q " /usr overlay " /proc/mounts && umount /usr 2>/dev/null
-	grep -q " $MNT " /proc/mounts && umount "$MNT" 2>/dev/null
+	umount_all
 	exit 0
 fi
 
-grep -q " /usr overlay " /proc/mounts && exit 0
-if [ ! -f "$IMG" ]; then
-	echo "desktop-mount: $IMG not found (install/update with the launcher)" >&2
-	exit 1
+want_xfce=0
+[ "${1:-}" = "xfce" ] && want_xfce=1
+
+if grep -q " /usr overlay " /proc/mounts; then
+	# already mounted: fine unless Xfce is wanted and missing
+	if [ $want_xfce = 0 ] || grep -q " $XMNT " /proc/mounts; then
+		exit 0
+	fi
+	umount /usr 2>/dev/null || { echo "desktop-mount: /usr busy, cannot add Xfce" >&2; exit 1; }
 fi
-mkdir -p "$MNT"
-if ! mount -t squashfs -o loop,ro "$IMG" "$MNT"; then
-	echo "desktop-mount: cannot mount $IMG (squashfs/loop missing?)" >&2
-	exit 1
+
+mount_img() { # img mountpoint
+	if [ ! -f "$1" ]; then
+		echo "desktop-mount: $1 not found (install/update with the launcher)" >&2
+		return 1
+	fi
+	mkdir -p "$2"
+	grep -q " $2 " /proc/mounts && return 0
+	mount -t squashfs -o loop,ro "$1" "$2" || {
+		echo "desktop-mount: cannot mount $1 (squashfs/loop missing?)" >&2
+		return 1
+	}
+}
+
+mount_img "$IMG" "$MNT" || exit 1
+lower="$MNT/usr:/usr"
+if [ $want_xfce = 1 ]; then
+	mount_img "$XIMG" "$XMNT" || { umount_all; exit 1; }
+	lower="$XMNT/usr:$MNT/usr:/usr"
 fi
-if ! mount -t overlay overlay -o "lowerdir=$MNT/usr:/usr" /usr; then
+if ! mount -t overlay overlay -o "lowerdir=$lower" /usr; then
 	echo "desktop-mount: overlay on /usr failed" >&2
-	umount "$MNT"
+	umount_all
 	exit 1
 fi
-# small non-/usr parts (e.g. /etc/ssl) are copied into the RAM rootfs
-for d in "$MNT"/*; do
-	n=${d##*/}
-	[ "$n" = usr ] && continue
-	[ -d "$d" ] && cp -a "$d/." "/$n/" 2>/dev/null
+# small non-/usr parts (e.g. /etc/ssl, /etc/fonts, /etc/xdg) are copied into
+# the RAM rootfs
+for m in "$MNT" $([ $want_xfce = 1 ] && echo "$XMNT"); do
+	for d in "$m"/*; do
+		n=${d##*/}
+		[ "$n" = usr ] && continue
+		[ -d "$d" ] && cp -a "$d/." "/$n/" 2>/dev/null
+	done
 done
 exit 0

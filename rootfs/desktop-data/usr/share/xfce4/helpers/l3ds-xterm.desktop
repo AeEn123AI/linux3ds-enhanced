@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=X-XFCE-Helper
+Name=xterm (linux3ds)
+Icon=utilities-terminal
+X-XFCE-Category=TerminalEmulator
+X-XFCE-Commands=l3ds-terminal
+X-XFCE-CommandsWithParameter=l3ds-terminal -e "%s"

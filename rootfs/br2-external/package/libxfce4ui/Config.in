@@ -1,0 +1,9 @@
+config BR2_PACKAGE_LIBXFCE4UI
+	bool "libxfce4ui"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_LIBXFCE4UTIL
+	select BR2_PACKAGE_XFCONF
+	help
+	  Xfce widgets library.
+
+	  https://www.xfce.org

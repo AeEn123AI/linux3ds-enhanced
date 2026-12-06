@@ -1,0 +1,6 @@
+#!/bin/sh
+# NetSurf in a window on the desktop: the same netsurf-fb binary as Browser
+# mode, using libnsfb's X (xcb) surface instead of the framebuffer.
+url=${1:-$(. /usr/lib/linux3ds/common.sh; cfg BROWSER_HOME "https://lite.duckduckgo.com/lite/")}
+export HOME=/root
+exec netsurf-fb -f x -w 392 -h 196 -b 32 "$url"

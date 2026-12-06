@@ -1,0 +1,3 @@
+# 400x240: open the big apps maximized
+Thunar.startMaximized: 1
+netsurf-fb.startMaximized: 1

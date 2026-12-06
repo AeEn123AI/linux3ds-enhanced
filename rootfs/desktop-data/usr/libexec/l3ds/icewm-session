@@ -1,0 +1,16 @@
+#!/bin/sh
+# IceWM session for linux3ds-enhanced (run by /usr/bin/desktop inside
+# dbus-run-session, so Thunar and other GTK apps still find a session bus).
+echo "[$(cut -d' ' -f1 /proc/uptime)] icewm-session: starting"
+# for tools started outside the session (ssh, tests)
+echo "$DBUS_SESSION_BUS_ADDRESS" > /run/l3ds-desktop/dbus-address 2>/dev/null
+export ICEWM_PRIVCFG="$XDG_CONFIG_HOME/icewm"
+icewmbg &
+icewm &
+i=0
+while ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' && [ $i -lt 100 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
+echo "[$(cut -d' ' -f1 /proc/uptime)] icewm-session: panel and desktop started"
+wait

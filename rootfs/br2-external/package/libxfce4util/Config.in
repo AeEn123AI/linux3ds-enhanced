@@ -1,0 +1,8 @@
+config BR2_PACKAGE_LIBXFCE4UTIL
+	bool "libxfce4util"
+	depends on BR2_USE_WCHAR && BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
+	select BR2_PACKAGE_LIBGLIB2
+	help
+	  Xfce basic utility library.
+
+	  https://www.xfce.org

@@ -1,0 +1,5 @@
+prog "Terminal" utilities-terminal l3ds-terminal
+prog "Files" system-file-manager thunar
+prog "Web Browser" web-browser browser-x
+separator
+prog "Exit desktop" system-log-out l3ds-desktop-exit

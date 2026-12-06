@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Exit desktop
+Comment=Back to the console (same as SELECT+START)
+Exec=l3ds-desktop-exit
+Icon=system-log-out
+Categories=System;

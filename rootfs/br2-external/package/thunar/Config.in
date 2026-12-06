@@ -1,0 +1,10 @@
+config BR2_PACKAGE_THUNAR
+	bool "thunar"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_LIBXFCE4UI
+	select BR2_PACKAGE_XFCONF
+	select BR2_PACKAGE_EXO
+	help
+	  Thunar file manager.
+
+	  https://www.xfce.org

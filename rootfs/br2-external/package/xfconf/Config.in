@@ -1,0 +1,9 @@
+config BR2_PACKAGE_XFCONF
+	bool "xfconf"
+	depends on BR2_USE_WCHAR && BR2_TOOLCHAIN_HAS_THREADS && BR2_USE_MMU
+	select BR2_PACKAGE_LIBXFCE4UTIL
+	select BR2_PACKAGE_DBUS
+	help
+	  Xfce configuration storage (xfconfd + libxfconf).
+
+	  https://www.xfce.org

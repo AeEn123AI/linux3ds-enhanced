@@ -1,0 +1,4 @@
+#!/bin/sh
+# xterm sized for the 400x240 top screen
+exec xterm -fa 'DejaVu Sans Mono' -fs 7 -bg '#1e1e1e' -fg '#dddddd' \
+	-geometry 64x17 -sl 500 -title Terminal "$@"

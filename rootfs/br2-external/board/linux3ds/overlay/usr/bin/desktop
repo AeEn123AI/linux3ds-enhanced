@@ -1,0 +1,141 @@
+#!/bin/sh
+# Xfce desktop on the 3DS top screen (linux3ds-enhanced Desktop mode).
+#   desktop [xfce|icewm]   start (default: Xfce); SELECT+START returns to
+#                          the console
+#
+# Xfce runs on Xvfb at 400x240 (the real aspect of the top screen) and
+# ctr-xbridge copies it to /dev/fb0 (800x240 wide mode, every pixel doubled)
+# and feeds it the touchscreen, buttons, circle pad and ctr-osk keyboard.
+# Everything lives in /linux/desktop.sqfs + /linux/xfce.sqfs on the SD card,
+# mounted read-only over /usr only while the desktop runs.
+. /usr/lib/linux3ds/common.sh
+SESSION=${1:-xfce}
+case "$SESSION" in
+xfce|icewm) ;;
+*) echo "usage: desktop [xfce|icewm]" >&2; exit 2 ;;
+esac
+LOG="$LOGDIR/desktop.log"
+RUN=/run/l3ds-desktop
+t0=$(ts)
+dlog() { echo "[$(ts)] $*" >> "$LOG"; }
+dsay() { dlog "$*"; echo "[desktop] $*" > /dev/console; }
+
+# Old 3DS / 2DS have 128 MB: GTK + Xfce do not fit next to the kernel.
+mem_kb=$(sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo)
+min_kb=$(cfg DESKTOP_MIN_MEM_KB 200000)
+if [ "${mem_kb:-0}" -lt "$min_kb" ] && [ "$(cfg DESKTOP_FORCE 0)" != 1 ]; then
+	dsay "The Xfce desktop needs a New 3DS / New 2DS (256 MB RAM); this console has $((mem_kb / 1024)) MB."
+	dsay "Starting the web browser instead (Start Screen = Web browser in the launcher)."
+	echo "DESKTOP refused mem_kb=$mem_kb" >> "$STATE/results"
+	exec /usr/bin/browser
+fi
+
+if [ -d "$RUN" ] && pidof Xvfb > /dev/null 2>&1; then
+	echo "desktop: already running" >&2
+	exit 1
+fi
+dlog "starting $SESSION (MemTotal ${mem_kb} kB)"
+/usr/sbin/desktop-mount xfce >> "$LOG" 2>&1 || { dsay "cannot mount xfce.sqfs, see $LOG"; exit 1; }
+command -v Xvfb > /dev/null || { dsay "Xvfb missing in xfce.sqfs"; exit 1; }
+
+# a little compressed swap makes the 256 MB go further (best effort)
+if [ -e /sys/block/zram0 ] && ! grep -q zram0 /proc/swaps 2>/dev/null; then
+	echo "$(cfg DESKTOP_ZRAM_MB 48)M" > /sys/block/zram0/disksize 2>/dev/null &&
+		mkswap /dev/zram0 > /dev/null 2>&1 && swapon /dev/zram0 2>/dev/null &&
+		dlog "zram swap $(cfg DESKTOP_ZRAM_MB 48) MB on"
+fi
+
+mkdir -p "$RUN" /tmp/.l3ds-x /tmp/.X11-unix /run/user/0
+chmod 700 /run/user/0
+chmod 1777 /tmp/.X11-unix
+[ -s /etc/machine-id ] || dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null
+export HOME=/root DISPLAY=:0
+export XDG_RUNTIME_DIR=/run/user/0
+export XDG_CONFIG_HOME=/root/.config XDG_CACHE_HOME=/tmp/.cache
+export XDG_DATA_DIRS=/usr/local/share:/usr/share
+export XDG_CONFIG_DIRS=/etc/xdg
+export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11
+export NO_AT_BRIDGE=1 GTK_A11Y=none
+export XB_OSK_PIDFILE="$STATE/ctr-osk.pid"
+# testing knobs (QEMU): force the 3DS-style rotation / x2 scaling
+[ -n "$(cfg DESKTOP_XB_ROTATE "")" ] && export XB_ROTATE="$(cfg DESKTOP_XB_ROTATE "")"
+[ -n "$(cfg DESKTOP_XB_XSCALE "")" ] && export XB_XSCALE="$(cfg DESKTOP_XB_XSCALE "")"
+if [ "$SESSION" = icewm ]; then
+	export XB_START_KEYS="29,1"	# Ctrl+Esc opens the IceWM start menu
+else
+	export XB_START_CMD="xfce4-popup-applicationsmenu"
+fi
+
+# settings: defaults on first run, then whatever was saved on the SD card
+SAVE="$SDL/desktop-config.tar"
+mkdir -p "$XDG_CONFIG_HOME"
+if [ -f "$SAVE" ] && [ "$(cfg DESKTOP_RESET 0)" != 1 ]; then
+	tar -xf "$SAVE" -C "$XDG_CONFIG_HOME" 2>> "$LOG" && dlog "restored settings from $SAVE"
+fi
+/usr/libexec/l3ds/desktop-defaults >> "$LOG" 2>&1
+
+Xvfb :0 -screen 0 400x240x24 -fbdir /tmp/.l3ds-x -nolisten tcp -dpi 96 \
+	-noreset +extension DAMAGE +extension XTEST > "$LOGDIR/xvfb.log" 2>&1 &
+xpid=$!
+echo $xpid > "$RUN/xvfb.pid"
+i=0
+while [ ! -S /tmp/.X11-unix/X0 ] || [ ! -f /tmp/.l3ds-x/Xvfb_screen0 ]; do
+	i=$((i + 1))
+	if [ $i -gt 100 ] || ! kill -0 $xpid 2>/dev/null; then
+		dsay "Xvfb did not start, see $LOGDIR/xvfb.log"
+		kill $xpid 2>/dev/null
+		/usr/sbin/desktop-mount -u
+		exit 1
+	fi
+	sleep 0.1
+done
+dlog "Xvfb up after $(awk "BEGIN{print $(ts)-$t0}") s"
+
+ctr-xbridge >> "$LOG" 2>&1 &
+bpid=$!
+echo $bpid > "$RUN/xbridge.pid"
+
+dbus-run-session -- "/usr/libexec/l3ds/$SESSION-session" >> "$LOG" 2>&1 &
+spid=$!
+echo $spid > "$RUN/session.pid"
+
+# memory snapshot once the desktop has settled (QEMU/HW measurements)
+(
+	sleep "$(cfg DESKTOP_MEMPROBE_S 45)"
+	kill -0 $bpid 2>/dev/null || exit 0
+	{
+		echo "== $SESSION desktop memory at uptime $(ts) s (started at $t0)"
+		free
+		grep -E 'MemTotal|MemFree|MemAvailable|^Cached|Shmem|SwapTotal|SwapFree' /proc/meminfo
+		echo "-- RSS per process (kB)"
+		for p in /proc/[0-9]*; do
+			n=$(sed -n 's/^Name:[[:space:]]*//p' "$p/status" 2>/dev/null)
+			r=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\).*/\1/p' "$p/status" 2>/dev/null)
+			[ -n "$r" ] && echo "$r $n"
+		done | sort -rn | head -n 20
+	} > "$LOGDIR/desktop-mem-$SESSION.txt" 2>&1
+) &
+
+wait $bpid
+dlog "ctr-xbridge exited: leaving the desktop"
+
+# stop the X clients (they die with the X server), then the server
+kill $xpid 2>/dev/null
+sleep 1
+for n in icewm icewmbg icewm-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd Thunar thunar \
+	netsurf-fb xterm wrapper-2.0 dbus-daemon dbus-run-session; do
+	for p in $(pidof "$n" 2>/dev/null); do kill "$p" 2>/dev/null; done
+done
+kill $spid 2>/dev/null
+sleep 0.5
+kill -9 $xpid 2>/dev/null
+
+# keep the user's Xfce settings on the SD card (small XML files only)
+if [ -d "$XDG_CONFIG_HOME/xfce4" ] && [ -d "$SDL" ]; then
+	(cd "$XDG_CONFIG_HOME" && tar -cf "$SAVE.tmp" $(ls -d xfce4 icewm gtk-3.0 Thunar 2>/dev/null)) &&
+		mv "$SAVE.tmp" "$SAVE" && dlog "saved settings to $SAVE"
+fi
+rm -rf "$RUN" /tmp/.l3ds-x /tmp/.X11-unix/X0 /tmp/.X0-lock
+/usr/sbin/desktop-mount -u >> "$LOG" 2>&1
+dlog "desktop stopped"
+exit 0

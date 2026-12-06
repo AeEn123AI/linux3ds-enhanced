@@ -1,0 +1,24 @@
+#!/bin/sh
+# Copy the small-screen defaults into $XDG_CONFIG_HOME, never overwriting
+# what the user changed (restored from /linux/desktop-config.tar).
+SRC=/usr/share/l3ds-desktop/config
+DST=${XDG_CONFIG_HOME:-$HOME/.config}
+cd "$SRC" || exit 1
+find . -type f | while IFS= read -r f; do
+	[ -e "$DST/$f" ] && continue
+	mkdir -p "$DST/$(dirname "$f")"
+	cp "$f" "$DST/$f"
+done
+# Xfce panel launchers: launcher-N/<app>.desktop (N = plugin id in
+# xfce4-panel.xml), copied from the installed applications
+for src in /usr/share/l3ds-desktop/panel/launcher-*.src; do
+	[ -f "$src" ] || continue
+	n=$(basename "$src" .src)
+	app=$(cat "$src")
+	dir="$DST/xfce4/panel/$n"
+	ls "$dir"/*.desktop > /dev/null 2>&1 && continue
+	[ -f "/usr/share/applications/$app.desktop" ] || continue
+	mkdir -p "$dir"
+	cp "/usr/share/applications/$app.desktop" "$dir/$app.desktop"
+done
+exit 0

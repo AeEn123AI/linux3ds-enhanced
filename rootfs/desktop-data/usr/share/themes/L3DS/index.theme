@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=X-GNOME-Metatheme
+Name=L3DS
+Comment=Adwaita, compacted for the 400x240 3DS top screen
+
+[X-GNOME-Metatheme]
+GtkTheme=L3DS

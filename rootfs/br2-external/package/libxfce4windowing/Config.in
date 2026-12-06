@@ -1,0 +1,9 @@
+config BR2_PACKAGE_LIBXFCE4WINDOWING
+	bool "libxfce4windowing"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_LIBWNCK3
+	select BR2_PACKAGE_LIBDISPLAY_INFO
+	help
+	  Xfce windowing abstraction library.
+
+	  https://www.xfce.org

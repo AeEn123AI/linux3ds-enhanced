@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Web Browser
+Comment=NetSurf
+Exec=browser-x %u
+Icon=web-browser
+Categories=Network;WebBrowser;

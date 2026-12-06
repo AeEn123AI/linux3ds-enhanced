@@ -1,0 +1,8 @@
+config BR2_PACKAGE_LIBWNCK3
+	bool "libwnck3"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_XLIB_LIBXRES
+	help
+	  Window Navigator Construction Kit (GTK 3), used by Xfce.
+
+	  https://gitlab.gnome.org/GNOME/libwnck

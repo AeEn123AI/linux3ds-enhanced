@@ -1,0 +1,8 @@
+config BR2_PACKAGE_EXO
+	bool "exo"
+	depends on BR2_PACKAGE_LIBGTK3_X11
+	select BR2_PACKAGE_LIBXFCE4UI
+	help
+	  Xfce application library (exo-2).
+
+	  https://www.xfce.org

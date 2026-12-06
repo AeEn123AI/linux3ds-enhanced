@@ -1,0 +1,31 @@
+/* linux3ds-enhanced: GTK's built-in Adwaita with smaller paddings so
+ * dialogs fit the 400x240 top screen. */
+@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained.css");
+
+* { outline-offset: 0; }
+button { min-height: 16px; min-width: 16px; padding: 1px 4px; }
+button.image-button { padding: 1px; }
+entry, spinbutton:not(.vertical) { min-height: 18px; padding-left: 4px; padding-right: 4px; }
+spinbutton:not(.vertical) button { padding: 0 2px; min-width: 14px; }
+combobox button, combobox box { min-height: 16px; padding-top: 0; padding-bottom: 0; }
+headerbar, .titlebar { min-height: 0; padding: 0 4px; }
+headerbar button { margin-top: 1px; margin-bottom: 1px; }
+menubar > menuitem { min-height: 14px; padding: 1px 6px; }
+menu menuitem, .menu menuitem, .context-menu menuitem { min-height: 16px; padding: 2px 6px; }
+notebook > header > tabs > tab { min-height: 16px; padding: 2px 6px; }
+toolbar { padding: 1px; }
+toolbar button { padding: 1px; }
+treeview.view { padding: 0 2px; }
+list row, listbox row { min-height: 16px; padding: 0 2px; }
+check, radio { min-width: 12px; min-height: 12px; margin: 0 3px 0 0; }
+checkbutton, radiobutton { padding: 0; min-height: 14px; }
+switch { min-height: 14px; min-width: 30px; }
+switch slider { min-width: 14px; min-height: 14px; }
+scale { padding: 4px 6px; }
+scale slider { min-width: 10px; min-height: 10px; margin: -4px; }
+scrollbar slider { min-width: 6px; min-height: 6px; }
+dialog .dialog-action-box { margin: 2px; }
+dialog .dialog-action-area button { padding: 1px 8px; }
+tooltip { padding: 2px; }
+tooltip * { padding: 0; }
+.xfce4-panel button { padding: 0 2px; }

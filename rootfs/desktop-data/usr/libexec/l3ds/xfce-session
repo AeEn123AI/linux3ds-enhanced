@@ -1,0 +1,20 @@
+#!/bin/sh
+# Xfce session for linux3ds-enhanced (run by /usr/bin/desktop inside
+# dbus-run-session). No xfce4-session: it would only add RAM and a logout
+# dialog; leaving the desktop is SELECT+START or "Exit desktop".
+echo "[$(cut -d' ' -f1 /proc/uptime)] xfce-session: starting"
+# for tools started outside the session (ssh, tests)
+echo "$DBUS_SESSION_BUS_ADDRESS" > /run/l3ds-desktop/dbus-address 2>/dev/null
+xfsettingsd --no-daemon --sm-client-disable &
+xfwm4 --sm-client-disable &	# compositor is compiled out
+# panel and desktop after the window manager has claimed the screen
+i=0
+while ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' && [ $i -lt 100 ]; do
+	sleep 0.1
+	i=$((i + 1))
+done
+echo "[$(cut -d' ' -f1 /proc/uptime)] xfce-session: xfwm4 up"
+xfce4-panel --sm-client-disable &
+xfdesktop --sm-client-disable &
+echo "[$(cut -d' ' -f1 /proc/uptime)] xfce-session: panel and desktop started"
+wait

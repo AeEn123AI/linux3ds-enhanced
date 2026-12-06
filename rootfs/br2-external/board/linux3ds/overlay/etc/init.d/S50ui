@@ -2,20 +2,34 @@
 # linux3ds-enhanced boot mode (UI_MODE in /linux/config.txt):
 #   console (default)  text console + touch keyboard
 #   browser            NetSurf on the top screen, back to the console on quit
-#   desktop            same as browser for now (see docs/HW_TEST.md)
+#   desktop / xfce     Xfce desktop  } New 3DS only (Old 3DS falls back to
+#   icewm              IceWM desktop } the browser); SELECT+START = console
 . /usr/lib/linux3ds/common.sh
 case "$1" in
 start)
 	mode=$(cfg UI_MODE console)
 	case "$mode" in
-	browser|desktop)
-		echo "[3ds-wifi] UI_MODE=$mode: starting the browser (SELECT+START quits)" > /dev/console
+	browser)
+		echo "[3ds-wifi] UI_MODE=browser: starting the browser (SELECT+START quits)" > /dev/console
 		# give getty on tty1 a moment, then take over the screen
 		( sleep 2; /usr/bin/browser ) < /dev/null > /dev/null 2>&1 &
+		;;
+	desktop|xfce|icewm)
+		sess=xfce
+		[ "$mode" = icewm ] && sess=icewm
+		echo "[3ds-wifi] UI_MODE=$mode: starting the $sess desktop (SELECT+START quits)" > /dev/console
+		( sleep 2; /usr/bin/desktop "$sess" ) < /dev/null > /dev/null 2>&1 &
 		;;
 	esac
 	;;
 stop)
+	# desktop: stopping the bridge makes /usr/bin/desktop tear down X
+	for p in $(pidof ctr-xbridge 2>/dev/null); do kill "$p" 2>/dev/null; done
+	i=0
+	while pidof Xvfb > /dev/null 2>&1 && [ $i -lt 30 ]; do
+		sleep 0.2
+		i=$((i + 1))
+	done
 	/usr/sbin/desktop-mount -u
 	;;
 esac
