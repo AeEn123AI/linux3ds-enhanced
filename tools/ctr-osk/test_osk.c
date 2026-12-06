@@ -158,6 +158,21 @@ static void test_sticky_and_locked_modifiers(void)
 
 }
 
+static void test_pad_mode_ignores_touch(void)
+{
+	RecBuf b = {0};
+	OskState st;
+	osk_init(&st, OSK_MODE_OSK, rec_emit, &b);
+	osk_set_mode(&st, OSK_MODE_PAD);
+	assert(st.mode == OSK_MODE_PAD && st.dirty);
+	const OskKey *k = find_label(OSK_PAGE_ABC, "q");
+	tap_key_center(&st, k, 100);
+	assert(b.n == 0);		/* touches belong to the browser */
+	osk_set_mode(&st, OSK_MODE_OSK);
+	tap_key_center(&st, k, 300);
+	assert(b.n > 0);
+}
+
 static void test_sym_page_slide_cancel_and_repeat(void)
 {
 	RecBuf b = {0};
@@ -303,6 +318,8 @@ int main(void)
 	printf("  [PASS] test_sym_page_slide_cancel_and_repeat\n");
 	test_hw_buttons_and_rotated_blit();
 	printf("  [PASS] test_hw_buttons_and_rotated_blit\n");
-	printf("All 4 ctr-osk host unit test suites PASSED.\n");
+	test_pad_mode_ignores_touch();
+	printf("  [PASS] test_pad_mode_ignores_touch\n");
+	printf("All 5 ctr-osk host unit test suites PASSED.\n");
 	return 0;
 }

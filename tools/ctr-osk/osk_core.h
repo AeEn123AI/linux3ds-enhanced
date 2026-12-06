@@ -29,6 +29,7 @@ typedef enum {
 	OSK_MODE_OSK = 0,    /* Full touch keyboard */
 	OSK_MODE_STATUS = 1, /* Compact info card; tap screen to open keyboard */
 	OSK_MODE_DIM = 2,    /* Blank black screen; hardware shortcuts still work */
+	OSK_MODE_PAD = 3,    /* Touchpad card: touches belong to another app (browser) */
 } OskDisplayMode;
 
 typedef enum {
@@ -134,6 +135,9 @@ void osk_touch_sync(OskState *st, bool down, int32_t rx, int32_t ry, uint64_t no
 
 /* Feed passive EV_KEY event from 3DS hid_buttons. */
 void osk_hw_button(OskState *st, uint16_t code, int32_t value, uint64_t now_ms);
+
+/* Switch display mode at runtime (ctr-osk: SIGUSR1 = keyboard, SIGUSR2 = touchpad). */
+void osk_set_mode(OskState *st, OskDisplayMode mode);
 
 /* Process auto-repeat / flash expiry timers. Returns next poll timeout in ms (-1 = sleep forever). */
 int osk_tick(OskState *st, uint64_t now_ms);

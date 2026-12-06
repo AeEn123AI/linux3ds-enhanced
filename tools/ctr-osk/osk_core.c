@@ -352,7 +352,7 @@ static void fire_key(OskState *st, const OskKey *k, uint64_t now_ms, bool is_rep
 
 void osk_touch_sync(OskState *st, bool down, int32_t rx, int32_t ry, uint64_t now_ms)
 {
-	if (st->mode == OSK_MODE_DIM) {
+	if (st->mode == OSK_MODE_DIM || st->mode == OSK_MODE_PAD) {
 		st->touch_down = down;
 		return;
 	}
@@ -764,7 +764,7 @@ static void render_status_card(const OskState *st, uint8_t *rgb)
 	fill_rect(rgb, 0, 0, OSK_W, OSK_H, C_BG);
 	fill_rect(rgb, 0, 0, OSK_W, 24, C_HDR);
 	fill_rect(rgb, 0, 24, OSK_W, 1, C_DIV);
-	draw_text(rgb, &font_md, 10, 6, C_TXT, "Linux 3DS  -  Console Ready");
+	draw_text(rgb, &font_md, 10, 6, C_TXT, "linux3ds-enhanced  -  Console Ready");
 
 	fill_round_rect(rgb, 14, 40, OSK_W - 28, 150, 6, C_HDR, C_KEY_BDR);
 	draw_text(rgb, &font_md, 26, 54, C_SKY, "Hardware Shortcuts");
@@ -783,6 +783,38 @@ static void render_status_card(const OskState *st, uint8_t *rgb)
 	draw_text(rgb, &font_md, (OSK_W - tw) / 2, 208, C_DIV, tap);
 }
 
+static void render_pad_card(const OskState *st, uint8_t *rgb)
+{
+	fill_rect(rgb, 0, 0, OSK_W, OSK_H, C_BG);
+	fill_rect(rgb, 0, 0, OSK_W, 24, C_HDR);
+	fill_rect(rgb, 0, 24, OSK_W, 1, C_DIV);
+	draw_text(rgb, &font_md, 10, 6, C_TXT, "Touchpad  -  pointer on top screen");
+	/* the touch area maps 1:1 (scaled) onto the top screen */
+	fill_round_rect(rgb, 8, 32, OSK_W - 16, 150, 8, C_HDR, C_KEY_BDR);
+	draw_text(rgb, &font_sm, 20, 44,  C_TXT_SUB, "Tap = click     Drag = scroll");
+	draw_text(rgb, &font_sm, 20, 60,  C_TXT_SUB, "A = click   B = back   X/Y = wheel");
+	draw_text(rgb, &font_sm, 20, 76,  C_TXT_SUB, "L/R = page up/down   D-pad = arrows");
+	draw_text(rgb, &font_sm, 20, 92,  C_TXT_SUB, "Circle pad = move pointer");
+	draw_text(rgb, &font_sm, 20, 116, C_SKY,     "SELECT = keyboard  <->  touchpad");
+	draw_text(rgb, &font_sm, 20, 132, C_TXT_MUTED, "SELECT + START = quit");
+	if (st->flash_text[0])
+		draw_pill(rgb, OSK_W - 108, 5, st->flash_text, C_FLASH_BG, C_FLASH_BDR, C_FLASH_FG);
+	const char *hint = "Press SELECT to type";
+	int tw = text_width(&font_md, hint);
+	draw_text(rgb, &font_md, (OSK_W - tw) / 2, 204, C_DIV, hint);
+}
+
+void osk_set_mode(OskState *st, OskDisplayMode mode)
+{
+	if (st->mode == mode)
+		return;
+	st->mode = mode;
+	st->pressed_idx = -1;
+	st->next_repeat_ms = 0;
+	st->touch_down = false;
+	st->dirty = true;
+}
+
 void osk_render_rgb(OskState *st, uint8_t *rgb, uint64_t now_ms)
 {
 	(void)now_ms;
@@ -794,6 +826,10 @@ void osk_render_rgb(OskState *st, uint8_t *rgb, uint64_t now_ms)
 	}
 	if (st->mode == OSK_MODE_STATUS) {
 		render_status_card(st, rgb);
+		return;
+	}
+	if (st->mode == OSK_MODE_PAD) {
+		render_pad_card(st, rgb);
 		return;
 	}
 

@@ -32,6 +32,12 @@
 #define MAX_EV_FDS 4
 
 static volatile sig_atomic_t g_stop = 0;
+static volatile sig_atomic_t g_want_mode = -1;	/* set by SIGUSR1/SIGUSR2 */
+
+static void on_mode_signal(int sig)
+{
+	g_want_mode = (sig == SIGUSR2) ? OSK_MODE_PAD : OSK_MODE_OSK;
+}
 
 static void on_signal(int sig)
 {
@@ -295,6 +301,11 @@ static int render_previews(const char *dir)
 	snprintf(p, sizeof(p), "%s/osk-status.ppm", dir);
 	if (osk_write_ppm(p, rgb) != 0) { free(rgb); return 1; }
 
+	osk_init(&st, OSK_MODE_PAD, NULL, NULL);
+	osk_render_rgb(&st, rgb, 0);
+	snprintf(p, sizeof(p), "%s/osk-pad.ppm", dir);
+	if (osk_write_ppm(p, rgb) != 0) { free(rgb); return 1; }
+
 	free(rgb);
 	return 0;
 }
@@ -370,9 +381,16 @@ int main(int argc, char **argv)
 	sa.sa_handler = on_signal;
 	sigaction(SIGTERM, &sa, NULL);
 	sigaction(SIGINT, &sa, NULL);
+	sa.sa_handler = on_mode_signal;
+	sigaction(SIGUSR1, &sa, NULL);
+	sigaction(SIGUSR2, &sa, NULL);
 
 	while (!g_stop) {
 		uint64_t now = monotonic_ms();
+		if (g_want_mode >= 0) {
+			osk_set_mode(&st, (OskDisplayMode)g_want_mode);
+			g_want_mode = -1;
+		}
 		int timeout = osk_tick(&st, now);
 
 		if (st.dirty) {
