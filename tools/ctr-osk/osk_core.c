@@ -63,18 +63,18 @@ static const OskKey k_page_abc[] = {
 	K_CHAR(264, R1_Y, 26, R1_H, KEY_O,   "o", "O", NULL),
 	K_CHAR(292, R1_Y, 26, R1_H, KEY_P,   "p", "P", NULL),
 
-	/* Row 2: ^C(26) + a..l(9x26) + Ent(36) => 296 + 20 = 316 */
-	K_SPEC(  2, R2_Y, 26, R2_H, KEY_C,     "^C",  OSK_ACT_CTRL_C, OSK_STYLE_DANGER, OSK_ICON_NONE, false),
-	K_CHAR( 30, R2_Y, 26, R2_H, KEY_A,     "a", "A", NULL),
-	K_CHAR( 58, R2_Y, 26, R2_H, KEY_S,     "s", "S", NULL),
-	K_CHAR( 86, R2_Y, 26, R2_H, KEY_D,     "d", "D", NULL),
-	K_CHAR(114, R2_Y, 26, R2_H, KEY_F,     "f", "F", NULL),
-	K_CHAR(142, R2_Y, 26, R2_H, KEY_G,     "g", "G", NULL),
-	K_CHAR(170, R2_Y, 26, R2_H, KEY_H,     "h", "H", NULL),
-	K_CHAR(198, R2_Y, 26, R2_H, KEY_J,     "j", "J", NULL),
-	K_CHAR(226, R2_Y, 26, R2_H, KEY_K,     "k", "K", NULL),
-	K_CHAR(254, R2_Y, 26, R2_H, KEY_L,     "l", "L", NULL),
-	K_SPEC(282, R2_Y, 36, R2_H, KEY_ENTER, "Ent", OSK_ACT_KEY, OSK_STYLE_ENTER, OSK_ICON_NONE, false),
+	/* Row 2: a..l(9x28) + Ent(46) => 298 + 18 = 316 (the dedicated ^C key
+	 * was removed on request; Ctrl+C = sticky Ctrl + c, or L+B) */
+	K_CHAR(  2, R2_Y, 28, R2_H, KEY_A,     "a", "A", NULL),
+	K_CHAR( 32, R2_Y, 28, R2_H, KEY_S,     "s", "S", NULL),
+	K_CHAR( 62, R2_Y, 28, R2_H, KEY_D,     "d", "D", NULL),
+	K_CHAR( 92, R2_Y, 28, R2_H, KEY_F,     "f", "F", NULL),
+	K_CHAR(122, R2_Y, 28, R2_H, KEY_G,     "g", "G", NULL),
+	K_CHAR(152, R2_Y, 28, R2_H, KEY_H,     "h", "H", NULL),
+	K_CHAR(182, R2_Y, 28, R2_H, KEY_J,     "j", "J", NULL),
+	K_CHAR(212, R2_Y, 28, R2_H, KEY_K,     "k", "K", NULL),
+	K_CHAR(242, R2_Y, 28, R2_H, KEY_L,     "l", "L", NULL),
+	K_SPEC(272, R2_Y, 46, R2_H, KEY_ENTER, "Ent", OSK_ACT_KEY, OSK_STYLE_ENTER, OSK_ICON_NONE, false),
 
 	/* Row 3: Shf(36) + z..m(7x26) + -(22) + Up(28) + /(28) => 296 + 20 = 316 */
 	K_SPEC(  2, R3_Y, 36, R3_H, KEY_LEFTSHIFT, "Shf", OSK_ACT_MOD_SHIFT, OSK_STYLE_SPEC, OSK_ICON_NONE, false),

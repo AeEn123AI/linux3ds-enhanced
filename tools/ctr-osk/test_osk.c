@@ -92,8 +92,11 @@ static void test_sticky_and_locked_modifiers(void)
 	const OskKey *k_d    = find_label(OSK_PAGE_ABC, "d");
 	const OskKey *k_z    = find_label(OSK_PAGE_ABC, "z");
 	const OskKey *k_l    = find_label(OSK_PAGE_ABC, "l");
-	const OskKey *k_cc   = find_label(OSK_PAGE_ABC, "^C");
-	assert(k_ctrl && k_alt && k_shf && k_c && k_d && k_z && k_l && k_cc);
+	assert(k_ctrl && k_alt && k_shf && k_c && k_d && k_z && k_l);
+	/* The dedicated ^C key is gone; its space went to the home row. */
+	assert(find_label(OSK_PAGE_ABC, "^C") == NULL);
+	assert(find_label(OSK_PAGE_ABC, "a")->x == 2 && find_label(OSK_PAGE_ABC, "a")->w == 28);
+	assert(find_label(OSK_PAGE_ABC, "Ent")->x + find_label(OSK_PAGE_ABC, "Ent")->w == 318);
 
 	/* 1. Single-tap sticky Ctrl + c -> Ctrl down, SYN, C down, SYN, C up, SYN, Ctrl up, SYN */
 	tap_key_center(&st, k_ctrl, 100);
@@ -153,13 +156,6 @@ static void test_sticky_and_locked_modifiers(void)
 	expect_ev(&b, 12, EV_KEY, KEY_LEFTALT, 0);
 	expect_ev(&b, 14, EV_KEY, KEY_LEFTCTRL, 0);
 
-	/* 5. One-tap ^C key */
-	b.n = 0;
-	tap_key_center(&st, k_cc, 2500);
-	assert(b.n == 8);
-	expect_ev(&b, 0, EV_KEY, KEY_LEFTCTRL, 1);
-	expect_ev(&b, 2, EV_KEY, KEY_C, 1);
-	expect_ev(&b, 6, EV_KEY, KEY_LEFTCTRL, 0);
 }
 
 static void test_sym_page_slide_cancel_and_repeat(void)

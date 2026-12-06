@@ -258,8 +258,9 @@ on state change):
     for `Ctrl+L`) and releases automatically.
   * **2 taps (amber + bottom bar):** locked (e.g. `CAPS` / `CTRL*` / `ALT*`)
     until tapped a third time.
-* **One-tap `^C`:** red-tinted key on the left of the home row immediately sends
-  `Ctrl+C` (`SIGINT`).
+* **No dedicated `^C` key any more** (removed after the first keyboard test; the
+  home row `a`..`l` keys and `Ent` got its space). Use sticky `Ctrl` then `c`,
+  or the `L + B` button chord.
 * **Editing & ergonomics:** active press highlights in sky blue; **slide off a
   key** (e.g. into the top header bar) before lifting to cancel; **hold**
   backspace, space, `Del`, or arrow keys (450 ms delay, 90 ms repeat) to
