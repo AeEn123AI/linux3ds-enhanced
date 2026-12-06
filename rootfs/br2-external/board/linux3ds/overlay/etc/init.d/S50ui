@@ -1,0 +1,22 @@
+#!/bin/sh
+# linux3ds-enhanced boot mode (UI_MODE in /linux/config.txt):
+#   console (default)  text console + touch keyboard
+#   browser            NetSurf on the top screen, back to the console on quit
+#   desktop            same as browser for now (see docs/HW_TEST.md)
+. /usr/lib/linux3ds/common.sh
+case "$1" in
+start)
+	mode=$(cfg UI_MODE console)
+	case "$mode" in
+	browser|desktop)
+		echo "[3ds-wifi] UI_MODE=$mode: starting the browser (SELECT+START quits)" > /dev/console
+		# give getty on tty1 a moment, then take over the screen
+		( sleep 2; /usr/bin/browser ) < /dev/null > /dev/null 2>&1 &
+		;;
+	esac
+	;;
+stop)
+	/usr/sbin/desktop-mount -u
+	;;
+esac
+exit 0

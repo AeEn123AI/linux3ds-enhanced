@@ -1,0 +1,38 @@
+#!/bin/sh
+# Mount /linux/desktop.sqfs (read-only, loop) and overlay it on /usr.
+#   desktop-mount          mount (idempotent)
+#   desktop-mount -u       unmount (stops the browser first)
+. /usr/lib/linux3ds/common.sh
+IMG=${DESKTOP_IMG:-$SDL/desktop.sqfs}
+MNT=/run/desktop
+
+if [ "${1:-}" = "-u" ]; then
+	for p in $(pidof netsurf netsurf-fb 2>/dev/null); do kill "$p" 2>/dev/null; done
+	sleep 0.3
+	grep -q " /usr overlay " /proc/mounts && umount /usr 2>/dev/null
+	grep -q " $MNT " /proc/mounts && umount "$MNT" 2>/dev/null
+	exit 0
+fi
+
+grep -q " /usr overlay " /proc/mounts && exit 0
+if [ ! -f "$IMG" ]; then
+	echo "desktop-mount: $IMG not found (install/update with the launcher)" >&2
+	exit 1
+fi
+mkdir -p "$MNT"
+if ! mount -t squashfs -o loop,ro "$IMG" "$MNT"; then
+	echo "desktop-mount: cannot mount $IMG (squashfs/loop missing?)" >&2
+	exit 1
+fi
+if ! mount -t overlay overlay -o "lowerdir=$MNT/usr:/usr" /usr; then
+	echo "desktop-mount: overlay on /usr failed" >&2
+	umount "$MNT"
+	exit 1
+fi
+# small non-/usr parts (e.g. /etc/ssl) are copied into the RAM rootfs
+for d in "$MNT"/*; do
+	n=${d##*/}
+	[ "$n" = usr ] && continue
+	[ -d "$d" ] && cp -a "$d/." "/$n/" 2>/dev/null
+done
+exit 0

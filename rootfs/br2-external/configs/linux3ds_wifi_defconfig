@@ -42,3 +42,23 @@ BR2_TARGET_ROOTFS_CPIO_GZIP=y
 # BR2_TARGET_ROOTFS_TAR is not set
 BR2_PACKAGE_AR6014_FWEXTRACT=y
 BR2_PACKAGE_CTR_OSK=y
+
+# ---------------------------------------------------------------------------
+# linux3ds-enhanced Browser / Desktop mode. Every package below that is not
+# part of the base system is moved out of the initramfs into
+# /linux/desktop.sqfs on the SD card (board/linux3ds/split-desktop.sh) and
+# overlaid on /usr only when the Browser/Desktop boot mode asks for it.
+# ---------------------------------------------------------------------------
+BR2_GLOBAL_PATCH_DIR="$(BR2_EXTERNAL_LINUX3DS_WIFI_PATH)/patches"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_LINUX3DS_WIFI_PATH)/board/linux3ds/post-image.sh"
+BR2_PACKAGE_HOST_SQUASHFS=y
+BR2_PACKAGE_NETSURF=y
+BR2_PACKAGE_NETSURF_SDL=y
+BR2_PACKAGE_LIBCURL=y
+BR2_PACKAGE_OPENSSL=y
+BR2_PACKAGE_CA_CERTIFICATES=y
+BR2_PACKAGE_FREETYPE=y
+BR2_PACKAGE_DEJAVU=y
+BR2_PACKAGE_DEJAVU_SANS=y
+BR2_PACKAGE_DEJAVU_SERIF=y
+BR2_PACKAGE_DEJAVU_MONO=y

@@ -13,7 +13,11 @@ chmod 755 "$TARGET_DIR/etc/init.d/S05sd" "$TARGET_DIR/etc/init.d/S15osk" \
           "$TARGET_DIR/etc/init.d/S30wifi" "$TARGET_DIR/etc/init.d/S40ssh" \
           "$TARGET_DIR/usr/sbin/wifi-test" "$TARGET_DIR/usr/sbin/wifi" \
           "$TARGET_DIR/usr/sbin/bye" "$TARGET_DIR/usr/sbin/home" \
+          "$TARGET_DIR/etc/init.d/S50ui" "$TARGET_DIR/usr/sbin/desktop-mount" \
+          "$TARGET_DIR/usr/bin/browser" \
           "$TARGET_DIR/usr/lib/linux3ds/redact" \
           "$TARGET_DIR/usr/share/udhcpc/default.script"
 # record what is inside, for the test report
 date -u +%Y-%m-%dT%H:%MZ > "$TARGET_DIR/etc/linux3ds-build"
+# Browser/Desktop packages -> desktop.sqfs (see split-desktop.sh)
+"$(dirname "$0")/split-desktop.sh" "$TARGET_DIR"

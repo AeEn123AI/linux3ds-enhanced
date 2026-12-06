@@ -6,9 +6,14 @@
 case "$1" in
 	start)
 		auto=$(. /usr/lib/linux3ds/common.sh; cfg AUTO_TEST 1)
+		# Browser/Desktop mode: never print the test over the browser
+		case "$(. /usr/lib/linux3ds/common.sh; cfg UI_MODE console)" in
+			browser|desktop) auto=0 ;;
+		esac
 		if [ "$auto" = 1 ]; then
 			setsid /usr/sbin/wifi-test < /dev/null > /dev/null 2>&1 &
-		elif [ "$(. /usr/lib/linux3ds/common.sh; cfg SHELL_WIFI 1)" = 1 ]; then
+		elif [ "$(. /usr/lib/linux3ds/common.sh; cfg SHELL_WIFI 1)" = 1 ] ||
+		     [ "$(. /usr/lib/linux3ds/common.sh; cfg UI_MODE console)" != console ]; then
 			setsid /usr/sbin/wifi up --quiet < /dev/null > /dev/null 2>&1 &
 		fi
 		;;
