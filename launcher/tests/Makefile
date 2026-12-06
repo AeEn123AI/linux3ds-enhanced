@@ -9,7 +9,8 @@ CORE_SRCS := \
 	../source/dtb_patch.c \
 	../source/settings.c \
 	../source/luma_launch.c \
-	../source/sd_install.c
+	../source/sd_install.c \
+	../source/boot_trace.c
 
 .PHONY: test clean
 

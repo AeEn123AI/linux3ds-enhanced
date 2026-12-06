@@ -949,11 +949,12 @@ void l3ds_ui_run_auto_setup(L3dsAppState *app, bool force_files, bool force_nwm)
 
 static void show_log_viewer(const L3dsAppState *app)
 {
-	static const char *const fnames[5] = {
-		"summary.txt", "wifi.log", "kmsg.log", "wpa_supplicant.log", "launcher.log"
+	static const char *const fnames[6] = {
+		"summary.txt", "wifi.log", "kmsg.log", "wpa_supplicant.log", "launcher.log",
+		"boot_trace_last.txt"
 	};
-	static const char *const flabels[5] = {
-		"summary", "wifi.log", "kmsg.log", "wpa.log", "launcher"
+	static const char *const flabels[6] = {
+		"summary", "wifi.log", "kmsg.log", "wpa.log", "launcher", "boot trace"
 	};
 	int cur_file = 0;
 	char *text = NULL;
@@ -972,8 +973,9 @@ static void show_log_viewer(const L3dsAppState *app)
 			line_count = 0;
 			top_line = 0;
 			char path[320];
-			if (cur_file == 4)
-				snprintf(path, sizeof(path), "%s/logs/launcher.log", app->linux_dir);
+			if (cur_file >= 4)
+				snprintf(path, sizeof(path), "%s/logs/%s", app->linux_dir,
+					 fnames[cur_file]);
 			else if (app->last_boot.found)
 				snprintf(path, sizeof(path), "%s/%s",
 					 app->last_boot.dir_path, fnames[cur_file]);
@@ -1054,7 +1056,7 @@ static void show_log_viewer(const L3dsAppState *app)
 			/* Bottom screen: file tabs + touch scroll pad */
 			ui_fill_gradient_v(&bot, COL_BG_TOP, COL_BG_BOT);
 			ui_draw_text(&bot, 12, 10, L3DS_FONT_MD, COL_TEXT, "Select Log File:");
-			for (int i = 0; i < 5; i++) {
+			for (int i = 0; i < 6; i++) {
 				int col = i % 2, row = i / 2;
 				L3dsRect r = { 12 + col * 150, 30 + row * 34, 144, 28 };
 				bool act = (i == cur_file);
@@ -1091,8 +1093,8 @@ static void show_log_viewer(const L3dsAppState *app)
 		int max_top = line_count > vis_lines ? (line_count - vis_lines) : 0;
 
 		if (down & KEY_B) break;
-		if (down & KEY_L) { cur_file = (cur_file + 4) % 5; reload = true; }
-		if (down & KEY_R) { cur_file = (cur_file + 1) % 5; reload = true; }
+		if (down & KEY_L) { cur_file = (cur_file + 5) % 6; reload = true; }
+		if (down & KEY_R) { cur_file = (cur_file + 1) % 6; reload = true; }
 		if (down & KEY_X) { top_line = max_top; dirty = true; }
 		if (down & KEY_Y) { top_line = 0; dirty = true; }
 		if (rep & (KEY_DUP | KEY_CPAD_UP)) {
@@ -1104,7 +1106,7 @@ static void show_log_viewer(const L3dsAppState *app)
 		if (down & KEY_TOUCH) {
 			touchPosition tp;
 			hidTouchRead(&tp);
-			for (int i = 0; i < 5; i++) {
+			for (int i = 0; i < 6; i++) {
 				L3dsRect r = { 12 + (i % 2) * 150, 30 + (i / 2) * 34, 144, 28 };
 				if (l3ds_rect_hit(r, tp.px, tp.py)) {
 					cur_file = i; reload = true;

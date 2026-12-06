@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "boot_trace.h"
 #include "crypto_util.h"
 #include "dtb_patch.h"
 #include "luma_launch.h"
@@ -639,6 +640,52 @@ static int32_t mock_read_fn(void *vctx, uint32_t *got, uint64_t off,
 	return 0;
 }
 
+static void put_slot(char *img, unsigned i, const char *txt)
+{
+	char *sec = img + (size_t)i * 512u;
+	memset(sec, ' ', 512);
+	memcpy(sec, L3DS_TRACE_MAGIC, 14);
+	memcpy(sec + 14, txt, strlen(txt));
+	sec[511] = '\n';
+}
+
+static void test_boot_trace_roundtrip(void)
+{
+	size_t len = (size_t)L3DS_TRACE_SECTORS * 512u;
+	char *img = malloc(len), *img2 = malloc(len), *out = malloc(32768);
+	char summary[160];
+	assert(img && img2 && out);
+	assert(l3ds_boot_trace_image(img, len, "stage=00_PRE_FIRMLAUNCH n3ds=1\n", NULL, 0) == 0);
+	for (unsigned i = 0; i < L3DS_TRACE_SECTORS; i++)
+		assert(memcmp(img + (size_t)i * 512u, L3DS_TRACE_MAGIC, 14) == 0);
+	/* fresh file: summary empty, ring absent */
+	assert(l3ds_boot_trace_decode(img, len, out, 32768, summary, sizeof(summary)) == L3DS_TRACE_SECTORS);
+	assert(strstr(out, "00_PRE_FIRMLAUNCH") != NULL);
+	assert(strstr(out, "kernel log ring") == NULL);
+	/* loader + watcher + ring as firm_linux_loader writes them */
+	put_slot(img, 1, "stage=06_HANDOFF_LINUX mode=seamless argc=0 a11_ok=1\n");
+	put_slot(img, 2, "stage=06_HANDOFF_LINUX mode=chainload argc=2 a11_ok=1\n");
+	put_slot(img, 3, "watch=final ms=1234 kstage=30 hist=00102030 ring_total=99\n");
+	put_slot(img, 4, "Booting Linux on physical CPU 0x0\nLinux version 7.3.7");
+	put_slot(img, 5, " #4 SMP\nctr-boottrace: seamless boot\n");
+	assert(l3ds_boot_trace_decode(img, len, out, 32768, summary, sizeof(summary)) > 0);
+	assert(strstr(summary, "0x30") != NULL);
+	assert(strstr(out, "setup_arch done") != NULL);
+	assert(strstr(out, "Linux version 7.3.7") != NULL);
+	assert(strstr(out, "mode=chainload") != NULL);
+	/* re-arming keeps the chainload slot, wipes the seamless ones */
+	assert(l3ds_boot_trace_image(img2, len, "stage=00_PRE_FIRMLAUNCH\n", img, len) == 0);
+	assert(memcmp(img2 + 2 * 512, img + 2 * 512, 512) == 0);
+	assert(strstr(img2 + 512, "slot=1 empty") != NULL);
+	/* old single-sector file decodes too */
+	assert(l3ds_boot_trace_decode(img, 512, out, 32768, summary, sizeof(summary)) == 1);
+	/* panic flag */
+	put_slot(img, 3, "watch=final ms=10 kstage=80000050 hist=0\n");
+	assert(l3ds_boot_trace_decode(img, len, out, 32768, summary, sizeof(summary)) > 0);
+	assert(strstr(summary, "PANIC") != NULL);
+	free(img); free(img2); free(out);
+}
+
 static void test_nwm_read_all_strategy(void)
 {
 	const size_t sz = 0x31234u; /* > 64 KiB and unaligned to 0x200 */
@@ -696,6 +743,7 @@ int main(void)
 	RUN_TEST(test_nwm_build_and_validate);
 	RUN_TEST(test_nwm_read_all_strategy);
 	RUN_TEST(test_sd_install_settings_and_uninstall);
+	RUN_TEST(test_boot_trace_roundtrip);
 	printf("All %d launcher core test suites PASSED.\n", g_pass);
 	return 0;
 }

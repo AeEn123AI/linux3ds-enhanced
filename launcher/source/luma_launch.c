@@ -12,6 +12,7 @@
  *   startup both clean up/restore /luma/agb.firm afterward.
  */
 #include "luma_launch.h"
+#include "boot_trace.h"
 #include "crypto_util.h"
 #include "sd_install.h"
 #include "settings.h"
@@ -553,27 +554,39 @@ bool l3ds_launch_linux_seamless(bool is_new3ds,
 		return false;
 	}
 
-	/* Pre-allocate the single-sector (512 B) magic-guarded SD breadcrumb file
-	 * so firm_linux_loader can record boot stages & ARM11 registers without
-	 * enabling FatFs write code (_FS_READONLY=1 stays on). */
+	/* Pre-allocate the multi-sector magic-guarded SD breadcrumb file so
+	 * firm_linux_loader can record boot stages, ARM11 registers and (on
+	 * this seamless boot) the kernel's early log without enabling FatFs
+	 * write code (_FS_READONLY=1 stays on). The chainload slot of the
+	 * previous file is carried over. */
 	{
 		struct stat wst;
 		unsigned long wsz = (stat(tx.active_path, &wst) == 0) ? (unsigned long)wst.st_size : 0UL;
 		char tpath[280];
-		char tsec[512];
-		memset(tsec, ' ', sizeof(tsec));
-		int tl = snprintf(tsec, sizeof(tsec) - 1u,
-				  "L3DS-TRACE-V1:stage=00_PRE_FIRMLAUNCH n3ds=%d luma=%s "
-				  "agb_sz=%lu sha=%.16s bak=%d\n",
-				  is_new3ds ? 1 : 0,
-				  st.matched_tag ? st.matched_tag : "?",
-				  wsz, tx.wrapper_sha256,
-				  tx.backed_up_existing ? 1 : 0);
-		if (tl > 0 && (size_t)tl < sizeof(tsec) - 1u)
-			tsec[tl] = ' ';
-		tsec[sizeof(tsec) - 1u] = '\n';
+		char first[200];
+		snprintf(first, sizeof(first),
+			 "stage=00_PRE_FIRMLAUNCH n3ds=%d luma=%s "
+			 "agb_sz=%lu sha=%.16s bak=%d\n",
+			 is_new3ds ? 1 : 0,
+			 st.matched_tag ? st.matched_tag : "?",
+			 wsz, tx.wrapper_sha256,
+			 tx.backed_up_existing ? 1 : 0);
 		snprintf(tpath, sizeof(tpath), "%s/boot_trace.txt", linux_dir);
-		(void)l3ds_write_file_atomic(tpath, tsec, sizeof(tsec), NULL, 0);
+		size_t img_len = (size_t)L3DS_TRACE_SECTORS * 512u;
+		char *img = malloc(img_len);
+		char *old = malloc(img_len);
+		size_t old_len = 0;
+		if (old) {
+			FILE *of = fopen(tpath, "rb");
+			if (of) {
+				old_len = fread(old, 1, img_len, of);
+				fclose(of);
+			}
+		}
+		if (img && l3ds_boot_trace_image(img, img_len, first, old, old_len) == 0)
+			(void)l3ds_write_file_atomic(tpath, img, img_len, NULL, 0);
+		free(img);
+		free(old);
 
 		l3ds_launcher_log(linux_dir,
 				  "launch: installed agb.firm size=%lu sha=%.16s backup=%d; "

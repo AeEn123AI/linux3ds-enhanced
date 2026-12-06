@@ -1,0 +1,474 @@
+From c42a93535475e86d7b5dc03427efbb90969fdccb Mon Sep 17 00:00:00 2001
+From: AeEn123AI <alfiesfuntime@gmail.com>
+Date: Sun, 6 Dec 2026 09:52:19 +0000
+Subject: [PATCH] nintendo3ds: seamless-boot breadcrumbs and ARM9 SD watcher
+ handshake
+
+Write the boot stage into firm_linux_loader's AXI WRAM diag block from the
+decompressor, head.S (MMU off, no literal pool) and the machine hooks
+(map_io, init_early, init_irq, init_machine, init_late). When the loader's
+ARM9 watcher is active (seamless HOME Menu boots only), mirror printk into
+a 16 KiB AXI WRAM ring console at full loglevel and make the SD host probe
+for controller 3 wait until the ARM9 has saved the trace and released the
+card; if it never does, the SD controller is not probed (never share the
+card). Chainloader boots are unaffected apart from the stage word.
+---
+ arch/arm/boot/compressed/head.S             |   3 +
+ arch/arm/kernel/head.S                      |   2 +
+ arch/arm/mach-ctr/Kconfig                   |  11 ++
+ arch/arm/mach-ctr/Makefile                  |   1 +
+ arch/arm/mach-ctr/boottrace.c               | 182 ++++++++++++++++++++
+ arch/arm/mach-ctr/boottrace.h               |  13 ++
+ arch/arm/mach-ctr/main_ctr.c                |  30 ++++
+ drivers/platform/nintendo3ds/ctr_sdhc.c     |  16 ++
+ include/linux/platform_data/ctr-boottrace.h |  58 +++++++
+ 9 files changed, 316 insertions(+)
+ create mode 100644 arch/arm/mach-ctr/boottrace.c
+ create mode 100644 arch/arm/mach-ctr/boottrace.h
+ create mode 100644 include/linux/platform_data/ctr-boottrace.h
+
+diff --git a/arch/arm/boot/compressed/head.S b/arch/arm/boot/compressed/head.S
+index 9f406e9c0e..2d87b0759c 100644
+--- a/arch/arm/boot/compressed/head.S
++++ b/arch/arm/boot/compressed/head.S
+@@ -7,6 +7,7 @@
+  */
+ #include <linux/linkage.h>
+ #include <asm/assembler.h>
++#include <linux/platform_data/ctr-boottrace.h>
+ #include <asm/v7m.h>
+ 
+ #include "efi-header.S"
+@@ -228,6 +229,7 @@ start:
+ #endif
+ 		mov	r7, r1			@ save architecture ID
+ 		mov	r8, r2			@ save atags pointer
++		ctr_kstage CTR_KSTAGE_DECOMP, r0, r2, r3
+ 
+ #ifndef CONFIG_CPU_V7M
+ 		/*
+@@ -1432,6 +1434,7 @@ __hyp_reentry_vectors:
+ #endif /* CONFIG_ARM_VIRT_EXT */
+ 
+ __enter_kernel:
++		ctr_kstage CTR_KSTAGE_DECOMP_DONE, r0, r1, r2
+ 		mov	r0, #0			@ must be 0
+ 		mov	r1, r7			@ restore architecture number
+ 		mov	r2, r8			@ restore atags pointer
+diff --git a/arch/arm/kernel/head.S b/arch/arm/kernel/head.S
+index a22403a629..60f8a596ec 100644
+--- a/arch/arm/kernel/head.S
++++ b/arch/arm/kernel/head.S
+@@ -13,6 +13,7 @@
+ #include <linux/pgtable.h>
+ 
+ #include <asm/assembler.h>
++#include <linux/platform_data/ctr-boottrace.h>
+ #include <asm/cp15.h>
+ #include <asm/domain.h>
+ #include <asm/ptrace.h>
+@@ -103,6 +104,7 @@ ENTRY(stext)
+ #endif
+ 	@ ensure svc mode and all interrupts masked
+ 	safe_svcmode_maskall r9
++	ctr_kstage CTR_KSTAGE_STEXT, r3, r4, r5
+ 
+ 	mrc	p15, 0, r9, c0, c0		@ get processor id
+ 	bl	__lookup_processor_type		@ r5=procinfo r9=cpuid
+diff --git a/arch/arm/mach-ctr/Kconfig b/arch/arm/mach-ctr/Kconfig
+index 577691d030..d4f66e00bd 100644
+--- a/arch/arm/mach-ctr/Kconfig
++++ b/arch/arm/mach-ctr/Kconfig
+@@ -17,3 +17,14 @@ config ARCH_CTR
+ 	  Support for the Nintendo 3DS game console.
+ 	  Runs on all (old3DS, new3DS, old2DS and new2DS)
+ 	  & XL models.
++
++config NINTENDO3DS_BOOTTRACE
++	bool "Seamless-boot breadcrumbs for firm_linux_loader"
++	depends on ARCH_CTR
++	default y
++	help
++	  Write the kernel boot stage into firm_linux_loader's diagnostic block
++	  in AXI WRAM (decompressor, head.S and machine hooks) and, when the
++	  loader's ARM9 SD watcher is active (seamless HOME Menu boots only),
++	  mirror early printk into a 16 KiB AXI WRAM ring and hold the SD host
++	  probe until the ARM9 has saved the trace and released the card.
+diff --git a/arch/arm/mach-ctr/Makefile b/arch/arm/mach-ctr/Makefile
+index 4b015c0237..567dd6c466 100644
+--- a/arch/arm/mach-ctr/Makefile
++++ b/arch/arm/mach-ctr/Makefile
+@@ -5,3 +5,4 @@ obj-$(CONFIG_ARCH_CTR) += main_ctr.o
+ obj-$(CONFIG_ARCH_CTR) += bottom_lcd.o
+ obj-$(CONFIG_SMP) += platsmp.o
+ obj-$(CONFIG_SMP) += headsmp.o
++obj-$(CONFIG_NINTENDO3DS_BOOTTRACE) += boottrace.o
+diff --git a/arch/arm/mach-ctr/boottrace.c b/arch/arm/mach-ctr/boottrace.c
+new file mode 100644
+index 0000000000..f19994bc6e
+--- /dev/null
++++ b/arch/arm/mach-ctr/boottrace.c
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Nintendo 3DS seamless-boot breadcrumbs (linux3ds-enhanced).
++ *
++ * See include/linux/platform_data/ctr-boottrace.h. Everything here is a
++ * no-op unless firm_linux_loader's ARM9 watcher is active, which it only is
++ * on seamless (HOME Menu / AGB_FIRM firmlaunch) boots, so Luma chainloader
++ * boots behave exactly as before.
++ */
++#include <linux/console.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/kernel.h>
++#include <linux/notifier.h>
++#include <linux/panic_notifier.h>
++#include <linux/printk.h>
++#include <linux/platform_data/ctr-boottrace.h>
++
++#include <asm/mach/map.h>
++#include <asm/tlbflush.h>
++
++#include "boottrace.h"
++
++#define BT_PHYS		0x1FFF8000UL	/* printk ring + diag page */
++#define BT_SIZE		0x8000UL
++#define BT_VIRT		0xFEC00000UL
++#define RING_OFF	0x0
++#define RING_SIZE	0x4000
++#define RING_HDR	16
++#define RING_MAGIC	0x524B334C	/* "L3KR" */
++#define DIAG_OFF	(CTR_BT_DIAG_PHYS - BT_PHYS)
++
++/* diag block offsets (see firm_linux_loader common/linux_config.h) */
++#define D_MAGIC		0x00
++#define D_KSTAGE	0x80
++#define D_KHIST		0x84
++#define D_WATCH		0x88
++#define D_KPANIC	0x94
++#define WATCH_ACTIVE	0x57415443
++#define WATCH_DONE	0x444F4E45
++#define KSTAGE_PANIC	0x80000000u
++
++static void __iomem *bt_base;
++static bool bt_watch;		/* ARM9 watcher active (seamless boot) */
++static int bt_saved_loglevel = -1;
++
++static struct map_desc ctr_bt_io_desc __initdata = {
++	.virtual	= BT_VIRT,
++	.pfn		= __phys_to_pfn(BT_PHYS),
++	.length		= BT_SIZE,
++	.type		= MT_DEVICE,
++};
++
++static inline void __iomem *diag(unsigned int off)
++{
++	return bt_base + DIAG_OFF + off;
++}
++
++void ctr_boottrace_stage(unsigned int stage)
++{
++	u32 hist;
++
++	if (!bt_base || readl(diag(D_MAGIC)) != CTR_BT_DIAG_MAGIC)
++		return;
++	hist = readl(diag(D_KHIST));
++	writel((hist << 8) | (stage & 0xFF), diag(D_KHIST));
++	writel(stage, diag(D_KSTAGE));
++}
++
++void __init ctr_boottrace_map_io(void)
++{
++	iotable_init(&ctr_bt_io_desc, 1);
++	local_flush_tlb_kernel_range(BT_VIRT, BT_VIRT + BT_SIZE);
++	bt_base = (void __iomem *)BT_VIRT;
++	ctr_boottrace_stage(CTR_KSTAGE_MAP_IO);
++}
++
++static void ctr_ring_write(struct console *con, const char *s, unsigned int n)
++{
++	void __iomem *ring = bt_base + RING_OFF;
++	const u32 dsz = RING_SIZE - RING_HDR;
++	u32 total = readl(ring + 4);
++
++	while (n--) {
++		writeb(*s++, ring + RING_HDR + (total % dsz));
++		total++;
++	}
++	writel(total, ring + 4);
++}
++
++static struct console ctr_ring_console = {
++	.name	= "l3dsring",
++	.write	= ctr_ring_write,
++	.flags	= CON_PRINTBUFFER | CON_ANYTIME,
++	.index	= -1,
++};
++
++static int ctr_bt_panic(struct notifier_block *nb, unsigned long ev, void *p)
++{
++	if (bt_base && readl(diag(D_MAGIC)) == CTR_BT_DIAG_MAGIC) {
++		writel(1, diag(D_KPANIC));
++		writel(readl(diag(D_KSTAGE)) | KSTAGE_PANIC, diag(D_KSTAGE));
++	}
++	return NOTIFY_DONE;
++}
++
++static struct notifier_block ctr_bt_panic_nb = {
++	.notifier_call = ctr_bt_panic,
++};
++
++static void ctr_bt_restore_loglevel(void)
++{
++	if (bt_saved_loglevel >= 0) {
++		console_loglevel = bt_saved_loglevel;
++		bt_saved_loglevel = -1;
++	}
++}
++
++void __init ctr_boottrace_init_early(void)
++{
++	void __iomem *ring;
++
++	if (!bt_base || readl(diag(D_MAGIC)) != CTR_BT_DIAG_MAGIC)
++		return;
++	bt_watch = readl(diag(D_WATCH)) == WATCH_ACTIVE;
++	if (!bt_watch)
++		return;
++
++	ring = bt_base + RING_OFF;
++	writel(0, ring + 4);
++	writel(RING_SIZE, ring + 8);
++	writel(0, ring + 12);
++	writel(RING_MAGIC, ring);
++
++	/* The SD trace is the only log we get if the kernel dies before the
++	 * SD card is up, so print everything into it until then. */
++	bt_saved_loglevel = console_loglevel;
++	console_loglevel = CONSOLE_LOGLEVEL_MOTORMOUTH;
++	register_console(&ctr_ring_console);
++	atomic_notifier_chain_register(&panic_notifier_list, &ctr_bt_panic_nb);
++	pr_info("ctr-boottrace: seamless boot, ARM9 SD watcher active\n");
++	ctr_boottrace_stage(CTR_KSTAGE_INIT_EARLY);
++}
++
++/*
++ * Called by the SD host driver before it touches the SD card. On seamless
++ * boots the ARM9 loader is still recording to the card; wait until it has
++ * released it. Never share the card: if the ARM9 does not let go, the SD
++ * controller is not probed at all.
++ */
++int ctr_boottrace_sd_handoff(struct device *dev)
++{
++	int i;
++
++	if (!bt_watch)
++		return 0;
++	if (readl(diag(D_WATCH)) != WATCH_DONE) {
++		ctr_boottrace_stage(CTR_KSTAGE_SD_HANDOFF);
++		for (i = 0; i < 8000; i++) {
++			if (readl(diag(D_WATCH)) == WATCH_DONE)
++				break;
++			usleep_range(1000, 2000);
++		}
++		if (readl(diag(D_WATCH)) != WATCH_DONE) {
++			dev_crit(dev, "ARM9 still owns the SD card, not probing it\n");
++			return -EBUSY;
++		}
++	}
++	ctr_boottrace_stage(CTR_KSTAGE_SD_GO);
++	dev_info(dev, "ARM9 released the SD card after the boot trace\n");
++	ctr_bt_restore_loglevel();
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ctr_boottrace_sd_handoff);
++
++void __init ctr_boottrace_init_late(void)
++{
++	ctr_bt_restore_loglevel();
++	ctr_boottrace_stage(CTR_KSTAGE_INIT_LATE);
++}
+diff --git a/arch/arm/mach-ctr/boottrace.h b/arch/arm/mach-ctr/boottrace.h
+new file mode 100644
+index 0000000000..b2536c065a
+--- /dev/null
++++ b/arch/arm/mach-ctr/boottrace.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef __MACH_CTR_BOOTTRACE_H
++#define __MACH_CTR_BOOTTRACE_H
++#ifdef CONFIG_NINTENDO3DS_BOOTTRACE
++void ctr_boottrace_map_io(void);
++void ctr_boottrace_init_early(void);
++void ctr_boottrace_init_late(void);
++#else
++static inline void ctr_boottrace_map_io(void) { }
++static inline void ctr_boottrace_init_early(void) { }
++static inline void ctr_boottrace_init_late(void) { }
++#endif
++#endif
+diff --git a/arch/arm/mach-ctr/main_ctr.c b/arch/arm/mach-ctr/main_ctr.c
+index a168d8939a..2586707714 100644
+--- a/arch/arm/mach-ctr/main_ctr.c
++++ b/arch/arm/mach-ctr/main_ctr.c
+@@ -20,6 +20,10 @@
+ #include <mach/hardware.h>
+ #include <mach/platform.h>
+ #include <mach/bottom_lcd.h>
++#include <linux/irqchip.h>
++#include <linux/platform_data/ctr-boottrace.h>
++
++#include "boottrace.h"
+ 
+ static void __init ctr_pdn_setup(void)
+ {
+@@ -33,6 +37,7 @@ static void __init ctr_pdn_setup(void)
+ static void __init ctr_dt_init_machine(void)
+ {
+ 	printk("ctr_dt_init_machine\n");
++	ctr_boottrace_stage(CTR_KSTAGE_INIT_MACHINE);
+ 
+ 	nintendo3ds_bottom_setup_fb();
+ 	ctr_pdn_setup();
+@@ -40,12 +45,37 @@ static void __init ctr_dt_init_machine(void)
+ 	of_platform_default_populate(NULL, NULL, NULL);
+ }
+ 
++static void __init ctr_map_io(void)
++{
++	ctr_boottrace_map_io();
++}
++
++static void __init ctr_init_early(void)
++{
++	ctr_boottrace_init_early();
++}
++
++static void __init ctr_init_irq(void)
++{
++	ctr_boottrace_stage(CTR_KSTAGE_INIT_IRQ);
++	irqchip_init();
++}
++
++static void __init ctr_init_late(void)
++{
++	ctr_boottrace_init_late();
++}
++
+ static const char __initconst *ctr_dt_platform_compat[] = {
+ 	"nintendo,3ds",
+ 	NULL,
+ };
+ 
+ DT_MACHINE_START(CTR_DT, "Nintendo 3DS/CTR (Device Tree)")
++	.map_io		= ctr_map_io,
++	.init_early	= ctr_init_early,
++	.init_irq	= ctr_init_irq,
+ 	.init_machine	= ctr_dt_init_machine,
++	.init_late	= ctr_init_late,
+ 	.dt_compat	= ctr_dt_platform_compat,
+ MACHINE_END
+diff --git a/drivers/platform/nintendo3ds/ctr_sdhc.c b/drivers/platform/nintendo3ds/ctr_sdhc.c
+index 1efcedd5e1..caeb8c759e 100644
+--- a/drivers/platform/nintendo3ds/ctr_sdhc.c
++++ b/drivers/platform/nintendo3ds/ctr_sdhc.c
+@@ -30,6 +30,7 @@
+ #include <linux/mod_devicetable.h>
+ 
+ #include "ctr_sdhc.h"
++#include <linux/platform_data/ctr-boottrace.h>
+ 
+ enum {
+ 	DMABUF_UNMAPPED = 1,
+@@ -797,6 +798,21 @@ static int ctr_sdhc_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
++	/*
++	 * linux3ds-enhanced: on seamless boots the ARM9 loader is still
++	 * writing the boot trace to the SD card (controller 3 at 0x10100000);
++	 * wait until it has released it.
++	 */
++	{
++		struct resource *res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
++
++		if (res && res->start == 0x10100000) {
++			err = ctr_boottrace_sd_handoff(dev);
++			if (err)
++				return err;
++		}
++	}
++
+ 	sdclk = devm_clk_get(dev, NULL);
+ 	if (IS_ERR(sdclk)) {
+ 		dev_err(dev, "no clock provided\n");
+diff --git a/include/linux/platform_data/ctr-boottrace.h b/include/linux/platform_data/ctr-boottrace.h
+new file mode 100644
+index 0000000000..25ff5cade3
+--- /dev/null
++++ b/include/linux/platform_data/ctr-boottrace.h
+@@ -0,0 +1,58 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++ * Nintendo 3DS seamless-boot breadcrumbs (linux3ds-enhanced).
++ *
++ * firm_linux_loader keeps a 0x100-byte diagnostic block at 0x1FFFFE00 in
++ * AXI WRAM. On a seamless (HOME Menu) boot its ARM9 side keeps the SD card
++ * after the hand-off and records the kernel's stage and early printk ring
++ * (16 KiB at 0x1FFF8000) to /linux/boot_trace.txt until the SD host driver
++ * asks for the card.
++ */
++#ifndef __LINUX_PLATFORM_DATA_CTR_BOOTTRACE_H
++#define __LINUX_PLATFORM_DATA_CTR_BOOTTRACE_H
++
++#define CTR_BT_DIAG_PHYS	0x1FFFFE00
++#define CTR_BT_DIAG_MAGIC	0x4C334447	/* "L3DG" */
++#define CTR_BT_KSTAGE_OFF	0x80
++
++#define CTR_KSTAGE_DECOMP	0x10
++#define CTR_KSTAGE_DECOMP_DONE	0x11
++#define CTR_KSTAGE_STEXT	0x20
++#define CTR_KSTAGE_MAP_IO	0x28
++#define CTR_KSTAGE_INIT_EARLY	0x30
++#define CTR_KSTAGE_INIT_IRQ	0x38
++#define CTR_KSTAGE_INIT_MACHINE	0x50
++#define CTR_KSTAGE_SD_HANDOFF	0x60
++#define CTR_KSTAGE_SD_GO	0x61
++#define CTR_KSTAGE_INIT_LATE	0x70
++
++#ifdef __ASSEMBLY__
++#ifdef CONFIG_NINTENDO3DS_BOOTTRACE
++/* MMU-off stage store; no literal pool (usable in the PIC decompressor). */
++	.macro	ctr_kstage, stage, ra, rb, rc
++	mov	\ra, #0x20000000
++	sub	\ra, \ra, #0x200
++	ldr	\rb, [\ra]
++	mov	\rc, #0x4C000000
++	orr	\rc, \rc, #0x00330000
++	orr	\rc, \rc, #0x00004400
++	orr	\rc, \rc, #0x00000047
++	cmp	\rb, \rc
++	moveq	\rb, #\stage
++	streq	\rb, [\ra, #CTR_BT_KSTAGE_OFF]
++	.endm
++#else
++	.macro	ctr_kstage, stage, ra, rb, rc
++	.endm
++#endif
++#else /* !__ASSEMBLY__ */
++struct device;
++#ifdef CONFIG_NINTENDO3DS_BOOTTRACE
++void ctr_boottrace_stage(unsigned int stage);
++int ctr_boottrace_sd_handoff(struct device *dev);
++#else
++static inline void ctr_boottrace_stage(unsigned int stage) { }
++static inline int ctr_boottrace_sd_handoff(struct device *dev) { return 0; }
++#endif
++#endif
++#endif
+-- 
+2.39.5
+

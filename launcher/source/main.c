@@ -19,6 +19,7 @@
 #include "sd_install.h"
 #include "settings.h"
 #include "ui.h"
+#include "boot_trace.h"
 #include "wifi_cfg.h"
 
 #include <stdio.h>
@@ -218,19 +219,41 @@ int main(void)
 					  (unsigned long)ast.st_size);
 		}
 	}
+	/* Decode the loader/kernel boot trace of the previous boot(s) into
+	 * logs/boot_trace_last.txt (viewable under Tools -> View Logs). */
 	{
+		size_t cap = (size_t)L3DS_TRACE_SECTORS * 512u;
+		char *img = malloc(cap);
+		char *txt = malloc(24576);
 		FILE *tf = fopen("sdmc:/linux/boot_trace.txt", "rb");
-		if (tf) {
-			char tline[256] = {0};
-			if (fgets(tline, sizeof(tline), tf)) {
-				size_t tl = strlen(tline);
-				while (tl > 0 && (tline[tl - 1] == '\n' || tline[tl - 1] == '\r' || tline[tl - 1] == ' '))
-					tline[--tl] = '\0';
-				if (tl > 0)
-					l3ds_launcher_log(app.linux_dir, "startup: prev boot_trace: %s", tline);
+		if (tf && img && txt) {
+			size_t n = fread(img, 1, cap, tf);
+			char summary[160];
+			int valid = l3ds_boot_trace_decode(img, n, txt, 24576, summary, sizeof(summary));
+			if (valid > 0) {
+				char opath[300];
+				snprintf(opath, sizeof(opath), "%s/logs/boot_trace_last.txt", app.linux_dir);
+				(void)l3ds_write_file_atomic(opath, txt, strlen(txt), NULL, 0);
+				char first[200] = {0};
+				const char *nl = strchr(txt, '\n');
+				if (nl) {
+					const char *l2 = nl + 1;
+					const char *e = strchr(l2, '\n');
+					size_t fl = e ? (size_t)(e - l2) : strlen(l2);
+					if (fl >= sizeof(first))
+						fl = sizeof(first) - 1u;
+					memcpy(first, l2, fl);
+				}
+				l3ds_launcher_log(app.linux_dir, "startup: prev boot_trace (%d sectors): %s",
+						  valid, first);
+				if (summary[0])
+					l3ds_launcher_log(app.linux_dir, "startup: %s", summary);
 			}
-			fclose(tf);
 		}
+		if (tf)
+			fclose(tf);
+		free(img);
+		free(txt);
 	}
 
 	/* 2. Load saved settings (launcher.ini over config.txt) */

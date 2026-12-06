@@ -1,0 +1,764 @@
+From 802d09cf51c4e472290b5c1089d7ef4a1232ea54 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <alfiesfuntime@gmail.com>
+Date: Sun, 6 Dec 2026 09:49:37 +0000
+Subject: [PATCH] Seamless boot: detect AGB wrapper, reset CP15/timers/GIC,
+ force PDC init, SD kernel watcher
+
+- ARM11: detect the AGB_FIRM wrapper compat marker before .bss is cleared
+  and record Horizon's CP15 state (SCTLR/ACTLR/TTBCR/TTBR0/DACR/CPSR).
+- Seamless only: reset CP15 on all cores to exactly what Luma's ARM11 stub
+  leaves on a START boot (SCTLR 0x54078, ACTLR 0xF, TTBCR/TTBRx/FCSE/ASID 0,
+  caches+TLB+BTAC invalidated), stop the MPCore private timer/watchdog,
+  clear stale GIC pending lines, always do the full PDC/LCD init like Luma
+  does for FIRMLAUNCH boots.
+- Diag block extended to 0x100 bytes (PDC ctl/fb/format, GPU N3DS cnt,
+  timers, fixups, kernel stage, watcher state).
+- boot_trace.txt is now multi-sector: slot 0 latest, 1 seamless, 2
+  chainload, 3 watcher, 4.. kernel printk ring. Every sector keeps the magic
+  guard; sectors are mapped to LBAs through read-only FatFs.
+- Seamless only: after releasing the ARM11, ARM9 runs on a private WRAM
+  stack, records the kernel stage + early printk ring to SD and sets the
+  LED per stage until the kernel's SD driver asks for the card
+  (WATCH_DONE handshake), then releases SD and enters arm9linuxfw.
+
+Chainloader (START) boots keep the previous behaviour.
+---
+ arm11/source/smp.c    |  76 +++++++++++++++++-
+ arm11/source/start.S  |  97 +++++++++++++++++++++++
+ arm9/include/fs.h     |   3 +
+ arm9/source/fs.c      |  69 ++++++++++++----
+ arm9/source/main.c    | 177 ++++++++++++++++++++++++++++++++++++++++--
+ arm9/source/start.S   |   6 ++
+ common/linux_config.h |  86 ++++++++++++++++++--
+ 7 files changed, 483 insertions(+), 31 deletions(-)
+
+diff --git a/arm11/source/smp.c b/arm11/source/smp.c
+index 733ac38..b2fa813 100644
+--- a/arm11/source/smp.c
++++ b/arm11/source/smp.c
+@@ -17,6 +17,24 @@
+ #define LCD_BOT_FILL_REG   (*(volatile uint32_t *)0x10202A04)
+ #define LCD_BOT_BL_REG     (*(volatile uint32_t *)0x10202A40)
+ #define LCD_BOT_PWM_REG    (*(volatile uint32_t *)0x10202A44)
++#define CFG11_GPU_N3DS_CNT (*(volatile uint8_t *)0x10140400)
++#define PDC0_CTL_REG       (*(volatile uint32_t *)0x10400474)
++#define PDC1_CTL_REG       (*(volatile uint32_t *)0x10400574)
++#define PDC0_FMT_REG       (*(volatile uint32_t *)0x10400470)
++#define PDC0_FB_REG        (*(volatile uint32_t *)0x10400468)
++#define PDC1_FB_REG        (*(volatile uint32_t *)0x10400568)
++/* MPCore private timer + watchdog (per core, banked) */
++#define MP_TIMER_CTL       (*(volatile uint32_t *)0x17E00608)
++#define MP_TIMER_ISR       (*(volatile uint32_t *)0x17E0060C)
++#define MP_WDT_CTL         (*(volatile uint32_t *)0x17E00628)
++#define MP_WDT_ISR         (*(volatile uint32_t *)0x17E0062C)
++#define MP_WDT_RST         (*(volatile uint32_t *)0x17E00630)
++#define MP_WDT_DISABLE     (*(volatile uint32_t *)0x17E00634)
++
++static inline int is_seamless(void)
++{
++	return *(volatile uint32_t *)DIAG_SEAMLESS_ADDR == 1u;
++}
+ 
+ static inline volatile struct fll_boot_diag *diag_ptr(void)
+ {
+@@ -53,6 +71,51 @@ void a11_diag_init(void)
+ 	d->did_screen_init = 0;
+ 	d->core23_flags = 0;
+ 	d->socmode_out = d->socmode_in;
++	/* sctlr_in..cpsr_in (0x40-0x54) and ->seamless were filled by start.S */
++	d->gpu_n3ds_in = is_lgr() ? CFG11_GPU_N3DS_CNT : 0u;
++	d->pdc0_ctl_in = PDC0_CTL_REG;
++	d->pdc1_ctl_in = PDC1_CTL_REG;
++	d->pdc0_fmt_in = PDC0_FMT_REG;
++	d->pdc0_fb_in = PDC0_FB_REG;
++	d->pdc1_fb_in = PDC1_FB_REG;
++	d->mpcore_timer_in = MP_TIMER_CTL;
++	d->mpcore_wdt_in = MP_WDT_CTL;
++	d->fixups = is_seamless() ? FIX_CP15_CORE0 : 0u;
++	d->sctlr_out = 0;
++	d->kstage = KSTAGE_NONE;
++	d->kstage_hist = 0;
++	d->watch = WATCH_OFF;
++	d->watch_ms = 0;
++	d->watch_dumps = 0;
++	d->kpanic = 0;
++	dsb();
++
++	if (is_seamless()) {
++		/* Horizon's scheduler tick (private timer) and a possibly armed
++		 * watchdog must not survive into Linux. */
++		MP_TIMER_CTL = 0;
++		MP_TIMER_ISR = 1;
++		if (MP_WDT_CTL & 0x8u) {	/* watchdog mode: magic disable */
++			MP_WDT_DISABLE = 0x12345678u;
++			MP_WDT_DISABLE = 0x87654321u;
++		}
++		MP_WDT_CTL = 0;
++		MP_WDT_ISR = 1;
++		MP_WDT_RST = 1;
++		d->fixups |= FIX_TIMERS;
++		dsb();
++	}
++}
++
++/* Seamless boots: drop every interrupt Horizon left pending at the GIC
++ * distributor (128 lines on the 3DS). Linux re-initialises the GIC, but a
++ * stale pending level can fire as soon as a driver unmasks its line. */
++static void gic_clear_all_pending(void)
++{
++	volatile unsigned int *pend = (volatile unsigned int *)GIC_DIST_PENDING_CLEAR;
++	for (int i = 0; i < 4; i++)
++		pend[i] = 0xFFFFFFFFu;
++	diag_ptr()->fixups |= FIX_GIC_PENDING;
+ 	dsb();
+ }
+ 
+@@ -212,6 +275,10 @@ void enable_cores23(void)
+ 	 * both O3DS and N3DS so Core 1 SGI and N3DS IRQ 88 wake from WFI after
+ 	 * a Horizon NATIVE_FIRM firmlaunch. */
+ 	gic_enable_control();
++	if (is_seamless()) {
++		gic_disable_all();
++		gic_clear_all_pending();
++	}
+ 	a11_set_stage(2);
+ 
+ 	if (!is_lgr())
+@@ -230,7 +297,12 @@ void a11_init_pdc_if_needed(void)
+ {
+ 	volatile struct fll_boot_diag *d = diag_ptr();
+ 
+-	if (d->lcd_en_in == 0 ||
++	/* Seamless (Horizon firmlaunch) boots: always do the full init, the way
++	 * Luma3DS does for every FIRMLAUNCH boot. Horizon may leave LCD/GPU
++	 * clocks on but the PDC output disabled (0x10400474/574 bit 0), which
++	 * shows as noise on both panels once ARM9 powers them up. */
++	if (is_seamless() ||
++	    d->lcd_en_in == 0 ||
+ 	    (d->top_fill_in & 0x01000000u) != 0 ||
+ 	    (d->bot_fill_in & 0x01000000u) != 0 ||
+ 	    (d->gpu_cnt_in & 0x1007Fu) != 0x1007Fu) {
+@@ -242,6 +314,8 @@ void a11_init_pdc_if_needed(void)
+ 			bot_bl = 0x5Fu;
+ 
+ 		d->did_screen_init = 1;
++		if (is_seamless())
++			d->fixups |= FIX_PDC_FORCED;
+ 		PDN_GPU_CNT_REG = 0x1007Fu;
+ 		LCD_TOP_FILL_REG = 0x01000000u;
+ 		LCD_BOT_FILL_REG = 0x01000000u;
+diff --git a/arm11/source/start.S b/arm11/source/start.S
+index f68114c..5433d6d 100644
+--- a/arm11/source/start.S
++++ b/arm11/source/start.S
+@@ -16,6 +16,50 @@ _start:
+ 	@ and enter SVC mode
+ 	cpsid aif, #0x13
+ 
++	@ linux3ds-enhanced: detect a seamless (AGB_FIRM wrapper) boot before
++	@ .bss is cleared. The wrapper appends a 0x200 compat pad after our
++	@ image (padded to 0x200) with "L3DS-AGBW-V1-S1\0" at pad+0x80.
++	@ Record the CP15 state Horizon left us first.
++	ldr r0, =__bss_start
++	add r0, r0, #0x1F0
++	add r0, r0, #0x00F
++	bic r0, r0, #0x1F0
++	bic r0, r0, #0x00F
++	add r0, r0, #0x80
++	mov r3, #0
++	ldr r1, [r0, #0]
++	ldr r2, =0xACBBCCB3
++	mvn r2, r2	@ "L3DS"
++	cmp r1, r2
++	ldreq r1, [r0, #4]
++	ldreq r2, =0xBDB8BED2
++	mvneq r2, r2	@ "-AGB"
++	cmpeq r1, r2
++	ldreq r1, [r0, #8]
++	ldreq r2, =0xCEA9D2A8
++	mvneq r2, r2	@ "W-V1"
++	cmpeq r1, r2
++	ldreq r1, [r0, #12]
++	ldreq r2, =0xFFCEACD2
++	mvneq r2, r2	@ "-S1\0"
++	cmpeq r1, r2
++	moveq r3, #1
++	ldr r0, =DIAG_SEAMLESS_ADDR
++	str r3, [r0]
++	ldr r0, =DIAG_ADDR
++	mrc p15, 0, r1, c1, c0, 0
++	str r1, [r0, #0x40]	@ sctlr_in
++	mrc p15, 0, r1, c1, c0, 1
++	str r1, [r0, #0x44]	@ actlr_in
++	mrc p15, 0, r1, c2, c0, 2
++	str r1, [r0, #0x48]	@ ttbcr_in
++	mrc p15, 0, r1, c2, c0, 0
++	str r1, [r0, #0x4C]	@ ttbr0_in
++	mrc p15, 0, r1, c3, c0, 0
++	str r1, [r0, #0x50]	@ dacr_in
++	mrs r1, cpsr
++	str r1, [r0, #0x54]	@ cpsr_in
++
+ 	@ Invalidate Entire Instruction Cache,
+ 	@ also flushes the branch target cache
+ 	mov r0, #0
+@@ -38,6 +82,14 @@ _start:
+ 	@ Clear exclusive records
+ 	clrex
+ 
++	@ linux3ds-enhanced: on seamless boots Horizon's kernel CP15 state is
++	@ still live (TEX remap / force-AP / XP / high vectors / TTBCR ...).
++	@ Recreate exactly what Luma's ARM11 stub leaves on a START boot.
++	ldr r0, =DIAG_SEAMLESS_ADDR
++	ldr r0, [r0]
++	cmp r0, #1
++	bleq a11_cp15_reset
++
+ 	ldr r0, =SYNC_ADDR
+ 	mov r1, #0
+ 	str r1, [r0]
+@@ -188,6 +240,14 @@ wait_arm9:
+ 	mov r0, #10
+ 	bl a11_set_stage
+ 
++	ldr r0, =DIAG_SEAMLESS_ADDR
++	ldr r0, [r0]
++	cmp r0, #1
++	bleq a11_cp15_reset
++	ldr r0, =DIAG_ADDR
++	mrc p15, 0, r1, c1, c0, 0
++	str r1, [r0, #0x7C]	@ sctlr_out
++
+ 	@ Setup the registers before
+ 	@ jumping to the kernel entry
+ 	mov r0, #0
+@@ -217,8 +277,45 @@ smp_boot:
+ 	wfeeq
+ 	beq .Lwait_smpboot
+ 
++	ldr r1, =DIAG_SEAMLESS_ADDR
++	ldr r1, [r1]
++	cmp r1, #1
++	bne 1f
++	mov r4, r12
++	bl a11_cp15_reset
++	ldr r1, =DIAG_ADDR
++	ldr r2, [r1, #0x78]
++	orr r2, r2, #(1 << 4)	@ FIX_CP15_SECOND
++	str r2, [r1, #0x78]
++	mov r12, r4
++1:
+ 	bx r12
+ .type smp_boot, STT_FUNC
+ .size smp_boot, . - smp_boot
+ 
++@ Reset CP15 to the state Luma3DS's ARM11 stub sets before a chainload:
++@ SCTLR = 0x54078 (MMU/caches off, low vectors, no TRE/AFE/XP),
++@ ACTLR = 0xF, empty translation regs, caches/TLB/BTAC invalidated.
++@ Clobbers r0, r1 only (no stack use).
++.global a11_cp15_reset
++a11_cp15_reset:
++	mov r0, #0
++	mcr p15, 0, r0, c7, c14, 0	@ clean+invalidate D-cache
++	mcr p15, 0, r0, c7, c10, 4	@ DSB
++	ldr r1, =0x00054078
++	mcr p15, 0, r1, c1, c0, 0	@ SCTLR
++	mov r1, #0xF
++	mcr p15, 0, r1, c1, c0, 1	@ ACTLR
++	mcr p15, 0, r0, c7, c7, 0	@ invalidate I+D caches, BTAC
++	mcr p15, 0, r0, c8, c7, 0	@ invalidate unified TLB
++	mcr p15, 0, r0, c2, c0, 2	@ TTBCR = 0
++	mcr p15, 0, r0, c2, c0, 0	@ TTBR0 = 0
++	mcr p15, 0, r0, c2, c0, 1	@ TTBR1 = 0
++	mcr p15, 0, r0, c13, c0, 0	@ FCSE PID = 0
++	mcr p15, 0, r0, c13, c0, 1	@ CONTEXTIDR = 0
++	mcr p15, 0, r0, c7, c10, 4	@ DSB
++	mcr p15, 0, r0, c7, c5, 4	@ flush prefetch buffer
++	clrex
++	bx lr
++
+ 	.ltorg
+diff --git a/arm9/include/fs.h b/arm9/include/fs.h
+index 740745c..c1883cb 100644
+--- a/arm9/include/fs.h
++++ b/arm9/include/fs.h
+@@ -12,3 +12,6 @@ size_t FileGetSize();
+ void FileClose();
+ void TraceInit();
+ void TraceWrite(const char* text);
++void TraceWriteSlot(u32 slot, const char *text);
++void TraceWriteSlotRaw(u32 slot, const char *data, size_t n);
++u32 TraceSlots(void);
+diff --git a/arm9/source/fs.c b/arm9/source/fs.c
+index 8e65dbc..0abe20b 100644
+--- a/arm9/source/fs.c
++++ b/arm9/source/fs.c
+@@ -8,6 +8,7 @@
+  * sdmmc.c as well).
+  */
+ #include "fs.h"
++#include "linux_config.h"
+ #include "draw.h"
+ 
+ #include <string.h>
+@@ -16,60 +17,94 @@
+ 
+ static FATFS fs;
+ static FIL file;
+-static u32 trace_lba = 0;
++static u32 trace_lba[TRACE_MAX_SECTORS];
++static u32 trace_n = 0;
+ static u32 trace_db = 0;
+ 
+ bool InitFS()
+ {
+-    trace_lba = 0;
++    trace_n = 0;
+     trace_db = 0;
+     return f_mount(&fs, "0:", 1) == FR_OK;
+ }
+ 
+ void DeinitFS()
+ {
+-    trace_lba = 0;
++    trace_n = 0;
+     trace_db = 0;
+     f_mount(NULL, "0:", 1);
+ }
+ 
++/*
++ * linux3ds-enhanced: /linux/boot_trace.txt is pre-allocated by the launcher
++ * as up to TRACE_MAX_SECTORS sectors, each starting with the magic. We map
++ * every 512-byte slot to its absolute LBA through FatFs (read-only, so a
++ * fragmented file still works) and only ever overwrite a sector that already
++ * holds the magic (checked again in sdmmc_sdcard_write_trace_sector).
++ */
+ void TraceInit()
+ {
+     static const char magic[14] = "L3DS-TRACE-V1:";
+     u8 head[16];
+     UINT got = 0;
++    u32 nsec;
+ 
+-    trace_lba = 0;
++    trace_n = 0;
+     trace_db = 0;
+     if (f_open(&file, "linux/boot_trace.txt", FA_READ | FA_OPEN_EXISTING) != FR_OK)
+         return;
+-    if (f_size(&file) == 512 && file.obj.sclust >= 2 &&
+-        fs.csize >= 1 && fs.database > 0 &&
+-        f_read(&file, head, sizeof(magic), &got) == FR_OK &&
+-        got == sizeof(magic) &&
+-        memcmp(head, magic, sizeof(magic)) == 0) {
+-        trace_lba = (u32)(fs.database + (file.obj.sclust - 2u) * (u32)fs.csize);
+-        trace_db = (u32)fs.database;
++    nsec = (u32)(f_size(&file) / 512u);
++    if ((f_size(&file) % 512u) != 0 || nsec == 0 || fs.database == 0) {
++        f_close(&file);
++        return;
++    }
++    if (nsec > TRACE_MAX_SECTORS)
++        nsec = TRACE_MAX_SECTORS;
++    for (u32 i = 0; i < nsec; i++) {
++        if (f_lseek(&file, (FSIZE_t)i * 512u) != FR_OK ||
++            f_read(&file, head, sizeof(magic), &got) != FR_OK ||
++            got != sizeof(magic) || memcmp(head, magic, sizeof(magic)) != 0 ||
++            file.sect < fs.database)
++            break;
++        trace_lba[i] = (u32)file.sect;
++        trace_n = i + 1;
+     }
++    if (trace_n)
++        trace_db = (u32)fs.database;
+     f_close(&file);
+ }
+ 
+-void TraceWrite(const char* text)
++u32 TraceSlots(void)
++{
++    return trace_n;
++}
++
++/* Write raw payload (max 497 bytes) into one slot, prefixed with magic. */
++void TraceWriteSlotRaw(u32 slot, const char *data, size_t n)
+ {
+     static const char magic[14] = "L3DS-TRACE-V1:";
+     u8 sec[512];
+-    size_t n;
+ 
+-    if (!trace_lba || !trace_db || !text)
++    if (slot >= trace_n || !trace_db || !data)
+         return;
+     memset(sec, ' ', sizeof(sec));
+     memcpy(sec, magic, sizeof(magic));
+-    n = strlen(text);
+     if (n > sizeof(sec) - sizeof(magic) - 1u)
+         n = sizeof(sec) - sizeof(magic) - 1u;
+-    memcpy(sec + sizeof(magic), text, n);
++    memcpy(sec + sizeof(magic), data, n);
+     sec[sizeof(sec) - 1u] = '\n';
+-    (void)sdmmc_sdcard_write_trace_sector(trace_lba, trace_db, sec);
++    (void)sdmmc_sdcard_write_trace_sector(trace_lba[slot], trace_db, sec);
++}
++
++void TraceWriteSlot(u32 slot, const char *text)
++{
++    if (text)
++        TraceWriteSlotRaw(slot, text, strlen(text));
++}
++
++void TraceWrite(const char* text)
++{
++    TraceWriteSlot(TRACE_SLOT_LATEST, text);
+ }
+ 
+ bool FileExists(const char* path)
+diff --git a/arm9/source/main.c b/arm9/source/main.c
+index f37a9fe..b01703f 100644
+--- a/arm9/source/main.c
++++ b/arm9/source/main.c
+@@ -65,14 +65,19 @@ static void write_trace_stage(const char *stage, int argc, bool a11_ok)
+ {
+ 	const volatile struct fll_boot_diag *d =
+ 		(const volatile struct fll_boot_diag *)DIAG_ADDR;
+-	char buf[480];
++	char buf[500];
++	bool seamless = (argc == 0);
+ 	if (d->magic == DIAG_MAGIC) {
+ 		snprintf(buf, sizeof(buf),
+-			 "stage=%s argc=%d a11_ok=%d a11_st=%lu c23=%lX "
+-			 "soc=%lX->%lX lgr=%lX cpu=%lX l2c=%lX "
+-			 "gic=%lX/%lX/%lX gpu=%lX lcd=%lX fill=%lX/%lX scr=%lu\n",
+-			 stage, argc, a11_ok ? 1 : 0,
++			 "stage=%s mode=%s argc=%d a11_ok=%d a11_st=%lu a11_sl=%lu "
++			 "c23=%lX soc=%lX->%lX lgr=%lX cpu=%lX l2c=%lX "
++			 "gic=%lX/%lX/%lX gpu=%lX lcd=%lX fill=%lX/%lX scr=%lu "
++			 "sctlr=%lX actlr=%lX ttbcr=%lX ttbr0=%lX dacr=%lX cpsr=%lX "
++			 "gn3=%lX pdc=%lX/%lX fmt=%lX fb=%lX/%lX twd=%lX/%lX fix=%lX\n",
++			 stage, seamless ? "seamless" : "chainload",
++			 argc, a11_ok ? 1 : 0,
+ 			 (unsigned long)d->a11_stage,
++			 (unsigned long)d->seamless,
+ 			 (unsigned long)d->core23_flags,
+ 			 (unsigned long)d->socmode_in,
+ 			 (unsigned long)d->socmode_out,
+@@ -86,17 +91,168 @@ static void write_trace_stage(const char *stage, int argc, bool a11_ok)
+ 			 (unsigned long)d->lcd_en_in,
+ 			 (unsigned long)d->top_fill_in,
+ 			 (unsigned long)d->bot_fill_in,
+-			 (unsigned long)d->did_screen_init);
++			 (unsigned long)d->did_screen_init,
++			 (unsigned long)d->sctlr_in,
++			 (unsigned long)d->actlr_in,
++			 (unsigned long)d->ttbcr_in,
++			 (unsigned long)d->ttbr0_in,
++			 (unsigned long)d->dacr_in,
++			 (unsigned long)d->cpsr_in,
++			 (unsigned long)d->gpu_n3ds_in,
++			 (unsigned long)d->pdc0_ctl_in,
++			 (unsigned long)d->pdc1_ctl_in,
++			 (unsigned long)d->pdc0_fmt_in,
++			 (unsigned long)d->pdc0_fb_in,
++			 (unsigned long)d->pdc1_fb_in,
++			 (unsigned long)d->mpcore_timer_in,
++			 (unsigned long)d->mpcore_wdt_in,
++			 (unsigned long)d->fixups);
+ 	} else {
+ 		snprintf(buf, sizeof(buf),
+-			 "stage=%s argc=%d a11_ok=%d diag_magic=%08lX sync=%08lX\n",
+-			 stage, argc, a11_ok ? 1 : 0,
++			 "stage=%s mode=%s argc=%d a11_ok=%d diag_magic=%08lX sync=%08lX\n",
++			 stage, seamless ? "seamless" : "chainload",
++			 argc, a11_ok ? 1 : 0,
+ 			 (unsigned long)d->magic,
+ 			 (unsigned long)(*(const vu32 *)SYNC_ADDR));
+ 	}
+ 	TraceWrite(buf);
++	TraceWriteSlot(seamless ? TRACE_SLOT_SEAMLESS : TRACE_SLOT_CHAINLOAD, buf);
+ }
+ 
++/*
++ * linux3ds-enhanced: seamless-boot kernel watcher.
++ *
++ * On a seamless boot the ARM9 keeps the SD card after releasing the ARM11
++ * into Linux and copies the kernel's boot stage + its early printk ring
++ * (both in uncached AXI WRAM) into the pre-allocated trace sectors, so the
++ * next launcher run can show how far the kernel got even if it hung with
++ * dark/garbled screens. The kernel's SD host driver waits for our
++ * WATCH_DONE before it touches the card, so the two never share it.
++ * Runs on a private stack in ARM9 WRAM: FCRAM belongs to Linux now.
++ */
++#define WATCH_STACK_TOP   0x08070000u
++#define WATCH_LIMIT_MS    60000u
++#define WATCH_MIN_GAP_MS  250u
++
++static u32 ring_sum[TRACE_MAX_SECTORS];
++static char ring_sec[512];
++
++static void watch_led(u32 st)
++{
++	switch (st & 0xFFu) {
++	case KSTAGE_DECOMP:
++	case KSTAGE_DECOMP_DONE:  mcu_set_led(64, 0, 96); break;  /* violet */
++	case KSTAGE_STEXT:        mcu_set_led(96, 96, 96); break; /* white */
++	case KSTAGE_MAP_IO:
++	case KSTAGE_INIT_EARLY:
++	case KSTAGE_INIT_IRQ:     mcu_set_led(96, 40, 0); break;  /* orange */
++	case KSTAGE_INIT_MACHINE: mcu_set_led(0, 40, 96); break;  /* sky */
++	case KSTAGE_SD_HANDOFF:   mcu_set_led(0, 96, 40); break;  /* mint */
++	default: break;
++	}
++}
++
++static u32 sum32(const char *p, size_t n)
++{
++	u32 h = 2166136261u;
++	while (n--)
++		h = (h ^ (u8)*p++) * 16777619u;
++	return h;
++}
++
++static void watch_dump(u32 ms, bool final)
++{
++	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
++	const volatile u32 *rh = (const volatile u32 *)KRING_ADDR;
++	const volatile char *rd = (const volatile char *)(KRING_ADDR + KRING_HDR);
++	const u32 dsz = KRING_SIZE - KRING_HDR;
++	const u32 per = 512u - 14u - 1u;
++	u32 nslots = TraceSlots() > TRACE_SLOT_RING ? TraceSlots() - TRACE_SLOT_RING : 0;
++	u32 total = (rh[0] == KRING_MAGIC) ? rh[1] : 0;
++	u32 avail = total < dsz ? total : dsz;
++	u32 cap = nslots * per;
++	u32 n = avail < cap ? avail : cap;
++	u32 first = total - n;	/* absolute index of first byte to save */
++	char st[200];
++
++	snprintf(st, sizeof(st),
++		 "watch=%s ms=%lu kstage=%lX hist=%08lX ring_total=%lu saved=%lu "
++		 "kpanic=%lX dumps=%lu sctlr_out=%lX fix=%lX\n",
++		 final ? "final" : "live", (unsigned long)ms,
++		 (unsigned long)d->kstage, (unsigned long)d->kstage_hist,
++		 (unsigned long)total, (unsigned long)n,
++		 (unsigned long)d->kpanic, (unsigned long)d->watch_dumps,
++		 (unsigned long)d->sctlr_out, (unsigned long)d->fixups);
++	TraceWriteSlot(TRACE_SLOT_WATCH, st);
++
++	for (u32 s = 0; s < nslots; s++) {
++		for (u32 i = 0; i < per; i++) {
++			u32 idx = s * per + i;
++			char c = ' ';
++			if (idx < n) {
++				c = rd[(first + idx) % dsz];
++			}
++			if (c == '\0' || c == '\r')
++				c = ' ';
++			ring_sec[i] = c;
++		}
++		u32 h = sum32(ring_sec, per);
++		if (h != ring_sum[s] || final) {
++			ring_sum[s] = h;
++			TraceWriteSlotRaw(TRACE_SLOT_RING + s, ring_sec, per);
++		}
++	}
++	d->watch_dumps++;
++}
++
++__attribute__((noreturn))
++void watch_and_handoff(void)
++{
++	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
++	u32 ms = 0, last_dump = 0, last_stage = ~0u, last_total = ~0u;
++
++	d->watch = WATCH_ACTIVE;
++	flushCaches();
++	*(vu32 *)SYNC_ADDR = SYNC_BOOT_RDY;
++	flushCaches();
++
++	while (ms < WATCH_LIMIT_MS) {
++		u32 st = d->kstage;
++		const volatile u32 *rh = (const volatile u32 *)KRING_ADDR;
++		u32 total = (rh[0] == KRING_MAGIC) ? rh[1] : 0;
++
++		if (st != last_stage) {
++			watch_led(st);
++			watch_dump(ms, false);
++			last_stage = st;
++			last_total = total;
++			last_dump = ms;
++		} else if (total != last_total && ms - last_dump >= WATCH_MIN_GAP_MS) {
++			watch_dump(ms, false);
++			last_total = total;
++			last_dump = ms;
++		}
++		if ((st & 0xFFu) >= KSTAGE_SD_HANDOFF || (st & KSTAGE_PANIC_FLAG))
++			break;
++		wait_ms(5);
++		ms += 5;
++	}
++
++	d->watch_ms = ms;
++	watch_dump(ms, true);
++	DeinitFS();
++	sdmmc_shutdown();
++	mcu_set_led(0, 96, 0); /* GREEN again: SD released to Linux */
++	d->watch = WATCH_DONE;
++	flushCaches();
++
++	((void (*)(void))ARM9LINUXFW_ADDR)();
++	while (1)
++		;
++}
++
++extern void run_on_stack(void (*fn)(void), u32 sp) __attribute__((noreturn));
++
+ __attribute__((noreturn))
+ static void mcu_poweroff()
+ {
+@@ -236,6 +392,11 @@ int main(int argc, char *argv[])
+ 
+ 	flushCaches();
+ 
++	/* Seamless boots with a multi-sector trace file: keep recording the
++	 * kernel's progress to SD until its SD driver asks for the card. */
++	if (is_firmlaunch && TraceSlots() > TRACE_SLOT_RING)
++		run_on_stack(watch_and_handoff, WATCH_STACK_TOP);
++
+ 	DeinitFS();
+ 	sdmmc_shutdown();
+ 
+diff --git a/arm9/source/start.S b/arm9/source/start.S
+index 709e100..8e3d301 100644
+--- a/arm9/source/start.S
++++ b/arm9/source/start.S
+@@ -77,4 +77,10 @@ bss_zero_loop:
+ 	mov r1, r10
+ 	blx main
+ 
++@ void run_on_stack(void (*fn)(void), u32 sp) - noreturn
++	.global run_on_stack
++run_on_stack:
++	mov sp, r1
++	bx r0
++
+ 	.ltorg
+diff --git a/common/linux_config.h b/common/linux_config.h
+index d0d0fc1..79b6217 100644
+--- a/common/linux_config.h
++++ b/common/linux_config.h
+@@ -10,32 +10,108 @@
+ #define SYNC_BOOT_RDY    (0x424F4F54) /* "BOOT" */
+ 
+ /* Shared ARM11 -> ARM9 early diagnostic block in uncached AXI WRAM
+- * (above Luma's prepareForFirmlaunch at 0x1FFFFC00, below 0x1FFFFFDC). */
++ * (above Luma's prepareForFirmlaunch at 0x1FFFFC00, below 0x1FFFFFDC).
++ * linux3ds-enhanced: extended to 0x100 bytes; the kernel (CONFIG_
++ * NINTENDO3DS_BOOTTRACE) writes its boot stage into it and the ARM9 loader
++ * saves it to SD after the hand-off on seamless boots. */
+ #define DIAG_ADDR        (0x1FFFFE00)
+ #define DIAG_MAGIC       (0x4C334447) /* "L3DG" */
++/* Written by ARM11 start.S before .bss is cleared: 1 = the AGB_FIRM wrapper
++ * compat marker was found right after our ARM11 image (seamless boot). */
++#define DIAG_SEAMLESS_ADDR (DIAG_ADDR + 0xFC)
++
++/* Kernel printk ring (16 KiB) in AXI WRAM, written by the kernel's
++ * "l3dsring" console, read by the ARM9 loader watcher. Layout:
++ * +0 magic "L3KR", +4 total bytes ever written, +8 size, +16 data. */
++#define KRING_ADDR       (0x1FFF8000)
++#define KRING_SIZE       (0x4000)
++#define KRING_MAGIC      (0x524B334C) /* "L3KR" */
++#define KRING_HDR        (16)
++
++/* Kernel stages (diag->kstage) */
++#define KSTAGE_NONE          0x00
++#define KSTAGE_DECOMP        0x10 /* zImage decompressor entered */
++#define KSTAGE_DECOMP_DONE   0x11 /* about to enter decompressed kernel */
++#define KSTAGE_STEXT         0x20 /* kernel head.S, MMU off */
++#define KSTAGE_MAP_IO        0x28 /* paging_init -> machine map_io */
++#define KSTAGE_INIT_EARLY    0x30 /* end of setup_arch, ring console up */
++#define KSTAGE_INIT_IRQ      0x38
++#define KSTAGE_INIT_MACHINE  0x50 /* arch_initcall: init_machine */
++#define KSTAGE_SD_HANDOFF    0x60 /* SD host probe waits for ARM9 ack */
++#define KSTAGE_SD_GO         0x61 /* ARM9 acked, kernel owns the SD card */
++#define KSTAGE_INIT_LATE     0x70 /* late_initcall */
++#define KSTAGE_USERSPACE     0x80 /* about to exec /init */
++#define KSTAGE_PANIC_FLAG    0x80000000u
++
++/* diag->watch (ARM9 post-handoff SD watcher state) */
++#define WATCH_OFF        0
++#define WATCH_ACTIVE     0x57415443 /* "WATC" ARM9 still owns the SD card */
++#define WATCH_DONE       0x444F4E45 /* "DONE" ARM9 released the SD card */
+ 
+ #ifndef __ASSEMBLER__
+ #include <stdint.h>
+ struct fll_boot_diag {
+-	uint32_t magic;
++	uint32_t magic;            /* 0x00 */
+ 	uint32_t a11_stage;
+ 	uint32_t socmode_in;
+ 	uint32_t lgr_cnt_in;
+-	uint32_t cpu_cnt_in;
++	uint32_t cpu_cnt_in;       /* 0x10 */
+ 	uint32_t gic_dist_in;
+ 	uint32_t gic_cpu_in;
+ 	uint32_t gic_pmr_in;
+-	uint32_t l2c_ctrl_in;
++	uint32_t l2c_ctrl_in;      /* 0x20 */
+ 	uint32_t gpu_cnt_in;
+ 	uint32_t lcd_en_in;
+ 	uint32_t top_fill_in;
+-	uint32_t bot_fill_in;
++	uint32_t bot_fill_in;      /* 0x30 */
+ 	uint32_t did_screen_init;
+ 	uint32_t core23_flags;
+ 	uint32_t socmode_out;
++	/* linux3ds-enhanced extension */
++	uint32_t sctlr_in;         /* 0x40 */
++	uint32_t actlr_in;
++	uint32_t ttbcr_in;
++	uint32_t ttbr0_in;
++	uint32_t dacr_in;          /* 0x50 */
++	uint32_t cpsr_in;
++	uint32_t gpu_n3ds_in;      /* CFG11_GPU_N3DS_CNT */
++	uint32_t pdc0_ctl_in;      /* 0x10400474 */
++	uint32_t pdc1_ctl_in;      /* 0x60 0x10400574 */
++	uint32_t pdc0_fmt_in;
++	uint32_t pdc0_fb_in;
++	uint32_t pdc1_fb_in;
++	uint32_t mpcore_timer_in;  /* 0x70 private timer ctl */
++	uint32_t mpcore_wdt_in;    /* private watchdog ctl */
++	uint32_t fixups;           /* bitmask of seamless fixups applied */
++	uint32_t sctlr_out;        /* SCTLR right before kernel entry */
++	uint32_t kstage;           /* 0x80 kernel stage (KSTAGE_*) */
++	uint32_t kstage_hist;      /* last 4 stages, 8 bits each */
++	uint32_t watch;            /* WATCH_* */
++	uint32_t watch_ms;         /* ARM9 watcher time when it stopped */
++	uint32_t watch_dumps;      /* 0x90 */
++	uint32_t kpanic;
++	uint32_t reserved[25];
++	uint32_t seamless;         /* 0xFC, see DIAG_SEAMLESS_ADDR */
+ };
++_Static_assert(sizeof(struct fll_boot_diag) == 0x100, "diag size");
+ #endif
+ 
++/* Seamless fixup bits (diag->fixups) */
++#define FIX_CP15_CORE0   (1u << 0)
++#define FIX_PDC_FORCED   (1u << 1)
++#define FIX_TIMERS       (1u << 2)
++#define FIX_GIC_PENDING  (1u << 3)
++#define FIX_CP15_SECOND  (1u << 4)
++
++/* /linux/boot_trace.txt sector slots (each sector starts with the
++ * "L3DS-TRACE-V1:" magic; older 1-sector files only use slot 0). */
++#define TRACE_SLOT_LATEST    0
++#define TRACE_SLOT_SEAMLESS  1
++#define TRACE_SLOT_CHAINLOAD 2
++#define TRACE_SLOT_WATCH     3
++#define TRACE_SLOT_RING      4
++#define TRACE_MAX_SECTORS    40
++
+ #define LINUXIMAGE_FILENAME  "linux/zImage"
+ #define INITRAMFS_FILENAME   "linux/initramfs.cpio.gz"
+ #define CTR_DTB_FILENAME     "linux/nintendo3ds_ctr.dtb"
+-- 
+2.39.5
+
