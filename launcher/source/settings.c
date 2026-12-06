@@ -246,7 +246,7 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 	char buf[1536];
 	int n = snprintf(
 		buf, sizeof(buf),
-		"# linux3ds-wifi settings (managed by Linux 3DS launcher, editable on PC).\n"
+		"# linux3ds-enhanced settings (managed by the linux3ds-enhanced launcher, editable on PC).\n"
 		"# One KEY=VALUE per line. Do not share if ROOT_PASSWORD is set.\n"
 		"\n"
 		"# Run the WiFi test automatically at boot (1) or boot straight to shell (0)\n"

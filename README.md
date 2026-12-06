@@ -1,8 +1,13 @@
-# linux3ds-wifi
+# linux3ds-enhanced
 
-WiFi for Linux running directly on the Nintendo 3DS (no Horizon), on a
-current kernel (**Linux 7.3.7**), with the console's NAND locked away from
-everything that runs — now with a **single-CIA seamless HOME Menu launcher**.
+Linux running directly on the Nintendo 3DS (no Horizon), on a current kernel
+(**Linux 7.3.7**), with working WiFi, a userspace touch keyboard, a light
+desktop / web browser mode and a **single-CIA HOME Menu launcher**, and with
+the console's NAND locked away from everything that runs.
+
+(Formerly *linux3ds-wifi*. The SD layout is unchanged: everything still lives
+in `/linux`; only the Luma payload was renamed to `linux3ds_enhanced.firm`,
+and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
 
 * Research and design notes: [WIFI.md](WIFI.md)
 * Hardware test guide (also shipped in both release zips): [docs/HW_TEST.md](docs/HW_TEST.md)
@@ -34,8 +39,8 @@ scripts/fetch-sources.sh      # sources into ~/linux3ds-src (pinned + patches/)
 scripts/build-kernel.sh       # zImage, DTBs, modules  -> ~/linux3ds-build
 scripts/build-rootfs.sh       # initramfs (buildroot)
 scripts/build-boot.sh         # Luma payload + arm9linuxfw
-scripts/make-package.sh       # package/linux3ds-wifi-sd.zip  (manual fallback)
-scripts/build-launcher.sh     # package/linux3ds-wifi-cia.zip (seamless CIA)
+scripts/make-package.sh       # package/linux3ds-enhanced-sd.zip  (manual fallback)
+scripts/build-launcher.sh     # package/linux3ds-enhanced-cia.zip (seamless CIA)
 ```
 
 Every step runs `scripts/check-safety.sh`, which **fails the build** if

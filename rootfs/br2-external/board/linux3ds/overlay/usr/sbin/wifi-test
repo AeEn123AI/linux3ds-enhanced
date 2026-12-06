@@ -1,5 +1,5 @@
 #!/bin/sh
-# linux3ds-wifi: automatic AR6014 bring-up test.
+# linux3ds-enhanced: automatic AR6014 bring-up test.
 #
 # Runs once at boot (from /etc/init.d/S30wifi) and can be re-run by hand.
 # Everything goes to $LOGDIR/wifi.log (on the SD card under /linux/logs/NNN/)
@@ -41,7 +41,7 @@ case "$WIFI_DEBUG" in
 	*) MASK=0xffffffff ;;
 esac
 
-sect "linux3ds-wifi test, $(date)"
+sect "linux3ds-enhanced test, $(date)"
 run uname -a
 run cat /proc/cmdline
 log "model: $(tr -d '\0' < /proc/device-tree/model 2>/dev/null)"

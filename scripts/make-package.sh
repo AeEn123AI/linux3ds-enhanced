@@ -1,16 +1,16 @@
 #!/bin/bash
 # Assemble the SD card package for real-hardware testing:
 #   package/sd/...                (copy onto the SD card root)
-#   package/linux3ds-wifi-sd.zip  (same, zipped)
+#   package/linux3ds-enhanced-sd.zip  (same, zipped)
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
 P="$REPO/package"
 SDP="$P/sd"
-rm -rf "$SDP" "$P/linux3ds-wifi-sd.zip"; mkdir -p "$SDP/luma/payloads" "$SDP/linux"
+rm -rf "$SDP" "$P/linux3ds-enhanced-sd.zip"; mkdir -p "$SDP/luma/payloads" "$SDP/linux"
 cp -r "$REPO/sd-template/." "$SDP/"
 
 INITRD="$OUT/buildroot/images/rootfs.cpio.gz"
-cp "$OUT/boot/linux3ds_wifi.firm" "$SDP/luma/payloads/"
+cp "$OUT/boot/linux3ds_enhanced.firm" "$SDP/luma/payloads/"
 cp "$OUT/boot/arm9linuxfw.bin" "$SDP/linux/"
 cp "$KOUT/arch/arm/boot/zImage" "$SDP/linux/"
 cp "$INITRD" "$SDP/linux/initramfs.cpio.gz"
@@ -32,11 +32,11 @@ for m in ctr ktr; do
 done
 "$REPO/scripts/check-safety.sh" dtb "$SDP"/linux/*.dtb
 "$REPO/scripts/check-safety.sh" arm9fw "$SDP/linux/arm9linuxfw.bin"
-cp "$REPO/docs/HW_TEST.md" "$SDP/README-linux3ds-wifi.txt"
+cp "$REPO/docs/HW_TEST.md" "$SDP/README-linux3ds-enhanced.txt"
 "$REPO/scripts/check-safety.sh" package "$SDP"
 
 {
-	echo "linux3ds-wifi package built $(date -u +%Y-%m-%dT%H:%MZ)"
+	echo "linux3ds-enhanced package built $(date -u +%Y-%m-%dT%H:%MZ)"
 	echo "kernel: $(cat "$KOUT/include/config/kernel.release")"
 	echo "linux:  $(git -C "$KSRC" describe --always --dirty) ($(git -C "$KSRC" log -1 --format=%s))"
 	echo "loader: $(git -C "$SRC/fll" rev-parse --short HEAD)  arm9linuxfw: $(git -C "$SRC/a9fw" rev-parse --short HEAD)"
@@ -44,5 +44,5 @@ cp "$REPO/docs/HW_TEST.md" "$SDP/README-linux3ds-wifi.txt"
 	echo
 	(cd "$SDP" && find . -type f | sort | xargs sha256sum)
 } > "$SDP/linux/BUILD-INFO.txt"
-(cd "$SDP" && rm -f ../linux3ds-wifi-sd.zip && zip -q -r ../linux3ds-wifi-sd.zip .)
-ls -l "$P/linux3ds-wifi-sd.zip"
+(cd "$SDP" && rm -f ../linux3ds-enhanced-sd.zip && zip -q -r ../linux3ds-enhanced-sd.zip .)
+ls -l "$P/linux3ds-enhanced-sd.zip"

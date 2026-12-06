@@ -1,5 +1,5 @@
 #!/bin/sh
-# BusyBox udhcpc event script for linux3ds-wifi.
+# BusyBox udhcpc event script for linux3ds-enhanced.
 #
 # Unlike Buildroot's default script, this does NOT append inline "# $interface"
 # comments to nameserver/search lines in /etc/resolv.conf, because BusyBox's

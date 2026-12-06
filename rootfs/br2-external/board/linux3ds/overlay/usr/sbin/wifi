@@ -1,5 +1,5 @@
 #!/bin/sh
-# linux3ds-wifi: simple WiFi helper (wifi up | down | status | restart).
+# linux3ds-enhanced: simple WiFi helper (wifi up | down | status | restart).
 #
 # Reuses /mnt/sd/linux/wpa_supplicant.conf, net_profiles.conf, and config.txt.
 # Never logs or prints WiFi/proxy passwords.

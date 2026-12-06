@@ -430,6 +430,19 @@ int l3ds_sd_install_from_manifest(const char *romfs_root, const char *sd_root,
 	if (cb)
 		cb("done", n, n, userdata);
 
+	/* linux3ds-enhanced rename: the chainloader payload used to be called
+	 * linux3ds_wifi.firm. Remove that old copy of our own payload so Luma's
+	 * START menu does not list two entries. Nothing else is touched. */
+	{
+		char legacy[320];
+		join_path(sd_root, L3DS_LEGACY_PAYLOAD_REL, legacy, sizeof(legacy));
+		struct stat lst;
+		if (stat(legacy, &lst) == 0 && S_ISREG(lst.st_mode) && remove(legacy) == 0)
+			res->files_updated++;
+		join_path(sd_root, "README-linux3ds-wifi.txt", legacy, sizeof(legacy));
+		(void)remove(legacy);
+	}
+
 	/* Record installed bundle version stamp */
 	if (res->bundle_version[0] != '\0') {
 		char stamp_path[320], content[80];
@@ -484,8 +497,10 @@ int l3ds_sd_uninstall(const char *sd_root, bool keep_logs,
 
 	/* 2. Remove our chainloader payload and GM9 fallback script only */
 	static const char *const single_files[] = {
-		"luma/payloads/linux3ds_wifi.firm",
+		L3DS_PAYLOAD_REL,
+		L3DS_LEGACY_PAYLOAD_REL,
 		"gm9/scripts/linux3ds_dump_nwm.gm9",
+		"README-linux3ds-enhanced.txt",
 		"README-linux3ds-wifi.txt",
 	};
 	for (size_t i = 0; i < sizeof(single_files) / sizeof(single_files[0]); i++) {

@@ -94,11 +94,12 @@ def make_banner(out_path: Path) -> None:
     font_sub = _load_font(12)
 
     d.text((66, 20), "root@nintendo3ds:~#", fill=(148, 163, 184, 255), font=font_sm)
-    d.text((26, 48), "Linux 3DS", fill=(248, 250, 252, 255), font=font_lg)
-    d.text((27, 81), "Kernel 7.3.7  |  AR6014 WiFi", fill=(52, 211, 153, 255), font=font_sub)
-    d.text((27, 97), "NAND-locked  |  Seamless Boot", fill=(148, 163, 184, 255), font=font_sm)
+    d.text((26, 42), "linux3ds", fill=(248, 250, 252, 255), font=font_lg)
+    d.text((28, 70), "enhanced", fill=(52, 211, 153, 255), font=font_sub)
+    d.text((27, 86), "Linux 7.3.7  |  WiFi  |  Desktop", fill=(125, 211, 252, 255), font=font_sm)
+    d.text((27, 99), "NAND-locked  |  Seamless Boot", fill=(148, 163, 184, 255), font=font_sm)
 
-    # WiFi badge on right side (aligned beside "Linux 3DS", clear of subtitle)
+    # WiFi badge on right side (beside the title, clear of subtitle)
     cx, cy = 212, 70
     d.ellipse([cx - 3, cy - 3, cx + 3, cy + 3], fill=(56, 189, 248, 255))
     for r, col in ((10, (56, 189, 248, 255)), (17, (52, 211, 153, 255)), (24, (125, 211, 252, 210))):

@@ -484,6 +484,7 @@ static void test_sd_install_settings_and_uninstall(void)
 	/* Strict path allowlist */
 	assert(l3ds_sd_path_allowed("linux/zImage"));
 	assert(l3ds_sd_path_allowed("luma/payloads/linux3ds_wifi.firm"));
+	assert(l3ds_sd_path_allowed(L3DS_PAYLOAD_REL));
 	assert(l3ds_sd_path_allowed("gm9/scripts/linux3ds_dump_nwm.gm9"));
 	assert(!l3ds_sd_path_allowed("boot.firm"));
 	assert(!l3ds_sd_path_allowed("boot9strap/boot9strap.firm"));
@@ -732,7 +733,7 @@ static void test_nwm_read_all_strategy(void)
 
 int main(void)
 {
-	printf("Running linux3ds-wifi launcher host unit tests...\n");
+	printf("Running linux3ds-enhanced launcher host unit tests...\n");
 	RUN_TEST(test_crypto_vectors);
 	RUN_TEST(test_wifi_cfg_empty_and_malformed);
 	RUN_TEST(test_wifi_cfg_wpa2_verified_psk_and_static_proxy);

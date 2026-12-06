@@ -1,4 +1,4 @@
-# Common settings for the linux3ds-wifi build scripts. Source this file.
+# Common settings for the linux3ds-enhanced build scripts (repo formerly linux3ds-wifi). Source this file.
 # Everything large lives outside the repo (VM disk is tight).
 : "${SRC:=$HOME/linux3ds-src}"          # source checkouts
 : "${OUT:=$HOME/linux3ds-build}"        # build output (out-of-tree)

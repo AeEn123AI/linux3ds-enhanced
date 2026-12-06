@@ -2,7 +2,7 @@
 /*
  * Linux 3DS Seamless Launcher (Horizon OS / libctru).
  *
- * Installs/updates /linux/ and fallback /luma/payloads/linux3ds_wifi.firm from
+ * Installs/updates /linux/ and fallback /luma/payloads/linux3ds_enhanced.firm from
  * romfs:/, extracts the console's own NWM WiFi firmware read-only, auto-imports
  * saved Horizon WiFi connection slots read-only, presents a touch + button
  * settings menu, and firmlaunches into Linux via Luma3DS's external AGB_FIRM

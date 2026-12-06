@@ -264,8 +264,13 @@ static void draw_top_header(const L3dsAppState *app, L3dsSurface *top)
 	ui_fill_round_rect(top, 10, 5, 24, 20, 4, COL_EMERALD_BG, COL_EMERALD_LT);
 	ui_draw_text(top, 15, 8, L3DS_FONT_MD, COL_EMERALD_LT, ">_");
 
-	ui_draw_text(top, 41, 6, L3DS_FONT_LG, COL_TEXT, "Linux 3DS");
-	ui_draw_text(top, 132, 11, L3DS_FONT_SM, COL_TEXT_MUTED, "v" L3DS_LAUNCHER_VERSION "  7.3.7");
+	ui_draw_text(top, 41, 6, L3DS_FONT_LG, COL_TEXT, "linux3ds");
+	{
+		int tx = 41 + ui_text_width(L3DS_FONT_LG, "linux3ds") + 4;
+		ui_draw_text(top, tx, 9, L3DS_FONT_MD, COL_EMERALD_LT, "enhanced");
+		tx += ui_text_width(L3DS_FONT_MD, "enhanced") + 8;
+		ui_draw_text(top, tx, 11, L3DS_FONT_SM, COL_TEXT_MUTED, "v" L3DS_LAUNCHER_VERSION);
+	}
 
 	/* Right-aligned model + Luma status badges */
 	char luma_lbl[28];
@@ -559,7 +564,7 @@ static void draw_top_tools_panel(const L3dsAppState *app, L3dsSurface *top)
 		ui_draw_text(top, 22, 177, L3DS_FONT_SM, COL_TEXT_MUTED,
 			     "No Linux boot logs yet (/linux/logs/).");
 		ui_draw_text(top, 22, 191, L3DS_FONT_SM, COL_TEXT_MUTED,
-			     "Fallback: hold START+POWER -> linux3ds_wifi.");
+			     "Fallback: hold START+POWER -> linux3ds_enhanced.");
 	}
 }
 
@@ -1398,7 +1403,7 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 		case 6: {
 			int ch = show_choice_modal(
 				app, "Uninstall Linux 3DS from SD?",
-				"Removes /linux/*, /luma/payloads/linux3ds_wifi.firm,\n"
+				"Removes /linux/*, /luma/payloads/linux3ds_enhanced.firm,\n"
 				"/gm9/scripts/linux3ds_dump_nwm.gm9, and restores any\n"
 				"temporary /luma/agb.firm.\n\n"
 				"Never touches /boot.firm, boot9strap, Luma config, or NAND.\n"
@@ -1465,7 +1470,7 @@ static bool try_boot_linux(L3dsAppState *app)
 			 "Manual fallback is already ready:\n"
 			 "  1. Power off your 3DS.\n"
 			 "  2. Hold START and press POWER.\n"
-			 "  3. Choose 'linux3ds_wifi' in Luma chainloader.\n"
+			 "  3. Choose 'linux3ds_enhanced' in Luma chainloader.\n"
 			 "All your WiFi & kernel settings above are saved!",
 			 app->luma.reason);
 		show_message_modal(app, "Seamless Boot Check", msg, COL_AMBER);

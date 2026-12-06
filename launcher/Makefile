@@ -9,9 +9,9 @@ TOPDIR ?= $(CURDIR)
 
 ROMFS_DIR ?= $(CURDIR)/romfs_stage
 
-APP_TITLE := Linux
-APP_LONG_TITLE := Linux 3DS (7.3.7 + AR6014 WiFi)
-APP_AUTHOR := linux3ds-wifi
+APP_TITLE := linux3ds-enhanced
+APP_LONG_TITLE := Linux 7.3.7 on 3DS: WiFi, desktop, browser
+APP_AUTHOR := linux3ds-enhanced
 APP_ICON := $(TOPDIR)/assets/icon.png
 APP_BANNER_IMG := $(TOPDIR)/assets/banner.png
 APP_BANNER_WAV := $(TOPDIR)/assets/audio.wav

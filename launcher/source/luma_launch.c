@@ -68,7 +68,7 @@ bool l3ds_luma_check_release(uint32_t version, uint32_t commit,
 	if (!is_sd_mode) {
 		snprintf(out->reason, sizeof(out->reason),
 			 "Luma must boot from SD card (CTRNAND Luma unsupported). "
-			 "Use START+POWER -> linux3ds_wifi.");
+			 "Use START+POWER -> linux3ds_enhanced.");
 		return false;
 	}
 
@@ -88,7 +88,7 @@ bool l3ds_luma_check_release(uint32_t version, uint32_t commit,
 
 	snprintf(out->reason, sizeof(out->reason),
 		 "Found Luma v%u.%u.%u (%08lX%s). Seamless boot requires official "
-		 "Luma v13.3.3, v13.4, or v13.5. Use START+POWER -> linux3ds_wifi.",
+		 "Luma v13.3.3, v13.4, or v13.5. Use START+POWER -> linux3ds_enhanced.",
 		 (unsigned)out->major, (unsigned)out->minor, (unsigned)out->revision,
 		 (unsigned long)out->commit, is_release ? "" : " dev");
 	return false;
@@ -523,7 +523,7 @@ bool l3ds_launch_linux_seamless(bool is_new3ds,
 	if (R_FAILED(res)) {
 		if (err) snprintf(err, err_cap,
 				  "pm:app unavailable (0x%08lX). Install as CIA "
-				  "or use START+POWER -> linux3ds_wifi.",
+				  "or use START+POWER -> linux3ds_enhanced.",
 				  (unsigned long)res);
 		return false;
 	}

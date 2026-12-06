@@ -351,7 +351,7 @@ def main(argv: list[str] | None = None) -> int:
         "--firm",
         type=Path,
         required=True,
-        help="path to safety-checked linux3ds_wifi.firm",
+        help="path to safety-checked linux3ds_enhanced.firm",
     )
     parser.add_argument(
         "--output-dir",

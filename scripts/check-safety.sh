@@ -1,5 +1,5 @@
 #!/bin/bash
-# NAND / persistent-storage safety gate for linux3ds-wifi.
+# NAND / persistent-storage safety gate for linux3ds-enhanced.
 #
 # The 3DS system eMMC ("NAND") sits on SD/MMC controller 1 port 1
 # (0x10006000), which only the ARM9 can reach (3dbrew CONFIG9_Registers,
@@ -18,7 +18,7 @@
 #        check-safety.sh arm9fw <arm9linuxfw.bin>
 #        check-safety.sh loader <firm_linux_loader_arm9.elf>
 #        check-safety.sh launcher <launcher.elf> <launcher-src-dir> <cia.rsf>
-#        check-safety.sh agb-wrapper <linux3ds_wifi.firm> <agb_o3ds.firm> <agb_n3ds.firm>
+#        check-safety.sh agb-wrapper <linux3ds_enhanced.firm> <agb_o3ds.firm> <agb_n3ds.firm>
 #        check-safety.sh package <sd-card-root-dir>
 #        check-safety.sh cia-package <cia-package-dir>
 set -euo pipefail

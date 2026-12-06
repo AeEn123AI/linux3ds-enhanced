@@ -1,16 +1,16 @@
-# linux3ds-wifi: real-hardware WiFi test (3DS / New 3DS XL)
+# linux3ds-enhanced: real-hardware test guide (3DS / New 3DS XL)
 
 This boots **Linux 7.3.7** directly on the Nintendo 3DS (no Horizon) with the
 built-in Atheros AR6014 WiFi brought up automatically and detailed logs written
 to the SD card.
 
 You can use either:
-* **Option A — Seamless CIA launcher (`linux3ds-wifi-cia.zip`, recommended):**
-  install one CIA with FBI, open **Linux** from the HOME Menu, let it auto-dump
+* **Option A — Seamless CIA launcher (`linux3ds-enhanced-cia.zip`, recommended):**
+  install one CIA with FBI, open **linux3ds-enhanced** from the HOME Menu, let it auto-dump
   the WiFi firmware and auto-import your saved 3DS WiFi slots (both read-only),
   optionally tweak settings, and tap **BOOT LINUX** — no `START+POWER` or
   GodMode9 needed.
-* **Option B — Manual fallback (`linux3ds-wifi-sd.zip`):** extract to SD, run
+* **Option B — Manual fallback (`linux3ds-enhanced-sd.zip`):** extract to SD, run
   the GodMode9 script, edit `wpa_supplicant.conf`, and boot via `START+POWER`
   from Luma's chainloader.
 
@@ -50,7 +50,7 @@ You can use either:
   places:
   1. Immediately when Linux mounts the SD card (`/etc/init.d/S05sd`).
   2. Immediately on rollback if `PMAPP_LaunchFIRMSetParams` fails.
-  3. On the next run of the **Linux** launcher (and via *Tools → Restore
+  3. On the next run of the **linux3ds-enhanced** launcher (and via *Tools → Restore
      agb.firm*) if Linux crashed or lost power before mounting SD.
   Normal Horizon boot (`NATIVE_FIRM`) never reads `/luma/agb.firm`.
 * **Passwords are never logged.** WiFi passphrases, PSKs, WEP keys, proxy
@@ -58,9 +58,9 @@ You can use either:
   `launcher.ini`, and stripped by both the launcher log viewer and Linux's
   `/usr/lib/linux3ds/redact` filter. Verified WPA/WPA2 slots are written as
   raw 64-hex PBKDF2 PSKs rather than plaintext passphrases.
-* **Uninstall:** Open **Linux** → *Tools → Uninstall from SD* (choose whether
-  to keep `/linux/logs`), then delete the **Linux** title in System Settings
-  (or FBI). Or manually delete `/linux`, `/luma/payloads/linux3ds_wifi.firm`,
+* **Uninstall:** Open **linux3ds-enhanced** → *Tools → Uninstall from SD* (choose whether
+  to keep `/linux/logs`), then delete the **linux3ds-enhanced** title in System Settings
+  (or FBI). Or manually delete `/linux`, `/luma/payloads/linux3ds_enhanced.firm`,
   and `/gm9/scripts/linux3ds_dump_nwm.gm9`.
 
 If you already have a `/linux` folder from another 3DS Linux build, rename it
@@ -89,19 +89,19 @@ first (e.g. to `/linux-old`).
 
 ### 1. Install the CIA (once)
 
-1. Extract `linux3ds-wifi.cia` from `linux3ds-wifi-cia.zip` onto your SD card
-   (e.g. `/cias/linux3ds-wifi.cia`, via PC or `ftpd`).
-2. Open **FBI** on the 3DS, navigate to `linux3ds-wifi.cia`, and pick
+1. Extract `linux3ds-enhanced.cia` from `linux3ds-enhanced-cia.zip` onto your SD card
+   (e.g. `/cias/linux3ds-enhanced.cia`, via PC or `ftpd`).
+2. Open **FBI** on the 3DS, navigate to `linux3ds-enhanced.cia`, and pick
    **Install CIA** (or **Install and delete CIA**).
-3. Exit FBI and unwrap the new **Linux** gift on the HOME Menu
-   (Title ID `000400000F4C3300`, `CTR-P-LNX3`).
+3. Exit FBI and unwrap the new **linux3ds-enhanced** gift on the HOME Menu
+   (Title ID `000400000F4C3300`, `CTR-P-L3DE`).
 
 ### 2. First run (automatic setup)
 
-Open **Linux** from the HOME Menu. On first launch (and whenever you install an
+Open **linux3ds-enhanced** from the HOME Menu. On first launch (and whenever you install an
 updated CIA), it automatically:
 
-1. Copies/updates `/linux/*`, `/luma/payloads/linux3ds_wifi.firm`, and
+1. Copies/updates `/linux/*`, `/luma/payloads/linux3ds_enhanced.firm`, and
    `/gm9/scripts/linux3ds_dump_nwm.gm9` from the CIA's RomFS (SHA-256 verified;
    existing user `config.txt`, `launcher.ini`, SSH keys, and logs are kept).
 2. Extracts and validates your console's own NWM WiFi module **read-only** from
@@ -294,23 +294,23 @@ on state change):
 
 Wait ~2–3 minutes (so SD logs flush if Linux booted with dark backlights), take
 a photo of the top screen if text is visible, then hold **POWER** for 5 seconds.
-Power on normally back to HOME and open **Linux** (it auto-restores or removes
+Power on normally back to HOME and open **linux3ds-enhanced** (it auto-restores or removes
 `/luma/agb.firm` on startup, logs the last `/linux/boot_trace.txt` line into
 `/linux/logs/launcher.log`, and lets you read logs under *Tools → View Last Boot
 Log*). If firmlaunch itself shows a Luma error or dark screen with no new log
-folder, try `START+POWER` -> `linux3ds_wifi` and send both
+folder, try `START+POWER` -> `linux3ds_enhanced` and send both
 `/linux/logs/launcher.log` and `/linux/boot_trace.txt`.
 
 ---
 
-## Option B: Manual SD fallback (`linux3ds-wifi-sd.zip`)
+## Option B: Manual SD fallback (`linux3ds-enhanced-sd.zip`)
 
 ### 1. Copy the files
 
-Extract `linux3ds-wifi-sd.zip` to the **root** of the SD card:
+Extract `linux3ds-enhanced-sd.zip` to the **root** of the SD card:
 
 ```
-/luma/payloads/linux3ds_wifi.firm     the Linux loader (a Luma payload)
+/luma/payloads/linux3ds_enhanced.firm     the Linux loader (a Luma payload)
 /linux/zImage                         Linux 7.3.7 kernel
 /linux/nintendo3ds_ktr.dtb            device tree, New 3DS
 /linux/nintendo3ds_ctr.dtb            device tree, Old 3DS
@@ -320,7 +320,7 @@ Extract `linux3ds-wifi-sd.zip` to the **root** of the SD card:
 /linux/wpa_supplicant.conf.example    WiFi settings template
 /linux/BUILD-INFO.txt                 versions + checksums
 /gm9/scripts/linux3ds_dump_nwm.gm9    GodMode9 NWM dump script
-/README-linux3ds-wifi.txt             this file
+/README-linux3ds-enhanced.txt             this file
 ```
 
 ### 2. Dump the WiFi module with GodMode9 (only if auto-dump wasn't used)
@@ -342,14 +342,14 @@ Manual alternative in GodMode9: `[1:] SYSNAND CTRNAND` → `title` → `00040130
 1. Copy `/linux/wpa_supplicant.conf.example` to `/linux/wpa_supplicant.conf`
    and fill in your network name and password (skipped if the CIA launcher
    already generated it).
-2. Power off, hold **START** + **POWER**, and pick **`linux3ds_wifi`**.
+2. Power off, hold **START** + **POWER**, and pick **`linux3ds_enhanced`**.
 
 ---
 
 ## Reading the logs
 
 Logs live under `/linux/logs/NNN/` (`/linux/logs/latest.txt` names the newest
-folder). You can browse them right inside the **Linux** launcher (*Tools → View
+folder). You can browse them right inside the **linux3ds-enhanced** launcher (*Tools → View
 Last Boot Log*), or copy them over FTP / PC:
 
 | file | contents |
@@ -380,14 +380,14 @@ proxy auth is set), or `/linux/config.txt` (if `ROOT_PASSWORD` is set).**
 ## Hardware test checklist (what to send back)
 
 - [ ] Console model and exact Luma3DS version (shown in launcher header).
-- [ ] Did `linux3ds-wifi.cia` install cleanly in FBI and show the icon + banner?
+- [ ] Did `linux3ds-enhanced.cia` install cleanly in FBI and show the icon + banner?
 - [ ] Did first-run auto-setup succeed?
   - [ ] SD files installed?
   - [ ] Automatic read-only **NWM dump** worked (or what hex `code=`/`exh=` error)?
   - [ ] Automatic **3DS WiFi slot import** picked up your slot(s) + country code?
 - [ ] Did tapping **BOOT LINUX** seamlessly firmlaunch (without holding START)?
   - [ ] Did the screens light up and show loader/Linux text?
-  - [ ] If seamless boot failed, did `START+POWER` → `linux3ds_wifi` work?
+  - [ ] If seamless boot failed, did `START+POWER` → `linux3ds_enhanced` work?
 - [ ] Did `/luma/agb.firm` auto-remove/restore after booting Linux?
 - [ ] Did typing `home` cleanly reboot back to the 3DS HOME Menu?
 - [ ] Zip of `/linux/logs/NNN/` + `/linux/logs/launcher.log` (and a photo of the

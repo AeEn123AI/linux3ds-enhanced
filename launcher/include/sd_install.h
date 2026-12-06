@@ -13,6 +13,10 @@ typedef struct {
 	char error[160];
 } L3dsInstallResult;
 
+/* Chainloader payload (Luma START menu entry) and its pre-rename name. */
+#define L3DS_PAYLOAD_REL        "luma/payloads/linux3ds_enhanced.firm"
+#define L3DS_LEGACY_PAYLOAD_REL "luma/payloads/linux3ds_wifi.firm"
+
 typedef void (*L3dsProgressCb)(const char *label, int done, int total, void *userdata);
 
 /* Create directory path recursively (equivalent to mkdir -p). */

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build the seamless-boot Horizon CIA launcher + package/linux3ds-wifi-cia.zip.
+# Build the seamless-boot Horizon CIA launcher + package/linux3ds-enhanced-cia.zip.
 #
 # Requires:
 #   - package/sd/ already populated (run scripts/make-package.sh first)
@@ -18,7 +18,7 @@ command -v bannertool >/dev/null || { echo "bannertool missing (add to PATH or /
 
 SDP="$REPO/package/sd"
 [ -f "$SDP/linux/zImage" ] || { echo "Run scripts/make-package.sh first" >&2; exit 1; }
-[ -f "$SDP/luma/payloads/linux3ds_wifi.firm" ] || { echo "missing linux3ds_wifi.firm in $SDP" >&2; exit 1; }
+[ -f "$SDP/luma/payloads/linux3ds_enhanced.firm" ] || { echo "missing linux3ds_enhanced.firm in $SDP" >&2; exit 1; }
 
 STAGE="$OUT/launcher-romfs"
 AGB_OUT="$OUT/agb-wrapper"
@@ -27,15 +27,15 @@ mkdir -p "$STAGE/linux" "$STAGE/payload" "$STAGE/gm9"
 
 # 1. Build and validate synthetic AGB_FIRM wrappers for O3DS and N3DS
 python3 "$REPO/agb_wrapper/build_agb_wrapper.py" \
-	--firm "$SDP/luma/payloads/linux3ds_wifi.firm" \
+	--firm "$SDP/luma/payloads/linux3ds_enhanced.firm" \
 	--output-dir "$AGB_OUT"
 "$REPO/scripts/check-safety.sh" agb-wrapper \
-	"$SDP/luma/payloads/linux3ds_wifi.firm" \
+	"$SDP/luma/payloads/linux3ds_enhanced.firm" \
 	"$AGB_OUT/agb_o3ds.firm" \
 	"$AGB_OUT/agb_n3ds.firm"
 
 # 2. Populate romfs staging tree
-cp "$SDP/luma/payloads/linux3ds_wifi.firm" "$STAGE/payload/"
+cp "$SDP/luma/payloads/linux3ds_enhanced.firm" "$STAGE/payload/"
 cp "$AGB_OUT/agb_o3ds.firm" "$STAGE/payload/"
 cp "$AGB_OUT/agb_n3ds.firm" "$STAGE/payload/"
 for f in zImage initramfs.cpio.gz arm9linuxfw.bin nintendo3ds_ctr.dtb nintendo3ds_ktr.dtb \
@@ -59,9 +59,9 @@ add_manifest() {
 }
 
 {
-	echo "# linux3ds-wifi romfs install manifest"
+	echo "# linux3ds-enhanced romfs install manifest"
 	echo "VERSION $BUNDLE_VER"
-	add_manifest update payload/linux3ds_wifi.firm       luma/payloads/linux3ds_wifi.firm
+	add_manifest update payload/linux3ds_enhanced.firm       luma/payloads/linux3ds_enhanced.firm
 	add_manifest update linux/zImage                     linux/zImage
 	add_manifest update linux/initramfs.cpio.gz          linux/initramfs.cpio.gz
 	add_manifest update linux/arm9linuxfw.bin            linux/arm9linuxfw.bin
@@ -89,26 +89,26 @@ if command -v ctrtool >/dev/null; then
 		grep -E 'Title id:|Title version:|Content size:|Product code:|Company code:|Program id:|Unique id:|SaveDataSize:|Filesystem access:' || true
 fi
 
-# 7. Package package/linux3ds-wifi-cia.zip
+# 7. Package package/linux3ds-enhanced-cia.zip
 CIAP="$REPO/package/cia"
 rm -rf "$CIAP"
 mkdir -p "$CIAP"
-cp "$REPO/launcher/linux3ds_launcher.cia" "$CIAP/linux3ds-wifi.cia"
-cp "$REPO/docs/HW_TEST.md" "$CIAP/README-linux3ds-wifi.txt"
+cp "$REPO/launcher/linux3ds_launcher.cia" "$CIAP/linux3ds-enhanced.cia"
+cp "$REPO/docs/HW_TEST.md" "$CIAP/README-linux3ds-enhanced.txt"
 {
-	echo "linux3ds-wifi seamless CIA package built $(date -u +%Y-%m-%dT%H:%MZ)"
+	echo "linux3ds-enhanced seamless CIA package built $(date -u +%Y-%m-%dT%H:%MZ)"
 	echo "bundle: $BUNDLE_VER"
 	echo "title_id: 000400000F4C3300 (UniqueId 0xF4C33, ProductCode CTR-P-LNX3)"
 	echo "supported_luma_seamless: v13.3.3 (55d694fb), v13.4 (b3282131), v13.5 (a50bf165)"
 	echo "agb_o3ds.firm sha256: $(sha256sum "$AGB_OUT/agb_o3ds.firm" | cut -d' ' -f1)"
 	echo "agb_n3ds.firm sha256: $(sha256sum "$AGB_OUT/agb_n3ds.firm" | cut -d' ' -f1)"
 	echo
-	(cd "$CIAP" && sha256sum linux3ds-wifi.cia README-linux3ds-wifi.txt)
+	(cd "$CIAP" && sha256sum linux3ds-enhanced.cia README-linux3ds-enhanced.txt)
 	echo
 	echo "--- bundled romfs manifest ---"
 	cat "$STAGE/manifest.txt"
 } > "$CIAP/BUILD-INFO-CIA.txt"
 
 "$REPO/scripts/check-safety.sh" cia-package "$CIAP"
-(cd "$CIAP" && rm -f ../linux3ds-wifi-cia.zip && zip -q -r ../linux3ds-wifi-cia.zip .)
-ls -lh "$REPO/package/linux3ds-wifi-cia.zip" "$CIAP/linux3ds-wifi.cia"
+(cd "$CIAP" && rm -f ../linux3ds-enhanced-cia.zip && zip -q -r ../linux3ds-enhanced-cia.zip .)
+ls -lh "$REPO/package/linux3ds-enhanced-cia.zip" "$CIAP/linux3ds-enhanced.cia"

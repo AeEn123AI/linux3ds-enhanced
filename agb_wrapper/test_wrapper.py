@@ -147,7 +147,7 @@ class AgbWrapperTests(unittest.TestCase):
         firm_path = Path(
             os.environ.get(
                 "LINUX3DS_FIRM",
-                os.path.expanduser("~/linux3ds-build/boot/linux3ds_wifi.firm"),
+                os.path.expanduser("~/linux3ds-build/boot/linux3ds_enhanced.firm"),
             )
         )
         if not firm_path.is_file():

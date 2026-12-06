@@ -1,4 +1,4 @@
-# Shared helpers for the linux3ds-wifi init scripts (busybox ash).
+# Shared helpers for the linux3ds-enhanced init scripts (busybox ash).
 SD=/mnt/sd
 SDL=$SD/linux
 STATE=/run/linux3ds

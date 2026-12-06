@@ -1,4 +1,4 @@
-# linux3ds-wifi settings: one KEY=VALUE per line, lines starting with # are
+# linux3ds-enhanced settings: one KEY=VALUE per line, lines starting with # are
 # ignored. Managed automatically by the Linux 3DS CIA launcher, or edit on a PC.
 
 # Run the WiFi test automatically at boot (1) or straight to shell (0)

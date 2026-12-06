@@ -474,7 +474,7 @@ def infer_model(data: bytes) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--firm", type=Path, required=True, help="source linux3ds_wifi.firm")
+    parser.add_argument("--firm", type=Path, required=True, help="source linux3ds_enhanced.firm")
     parser.add_argument("--model", choices=sorted(MODELS))
     parser.add_argument("wrappers", type=Path, nargs="+")
     args = parser.parse_args(argv)

@@ -3,7 +3,7 @@
 Adapted from [Igor-Domin/open_agb_firm](https://github.com/Igor-Domin/open_agb_firm)'s
 `agb_wrapper` compatibility envelope (GPL-3.0-or-later).
 
-This wraps our safety-checked, read-only `linux3ds_wifi.firm` (`firm_linux_loader`
+This wraps our safety-checked, read-only `linux3ds_enhanced.firm` (`firm_linux_loader`
 ARM9 at `0x08006000` + ARM11 at `0x1FF80000`) inside a synthetic AGB_FIRM envelope
 (`agb_o3ds.firm` and `agb_n3ds.firm`) so the Horizon CIA launcher can boot Linux
 directly from the HOME Menu via `PMAPP_LaunchFIRMSetParams(0x00000202, ...)` and
