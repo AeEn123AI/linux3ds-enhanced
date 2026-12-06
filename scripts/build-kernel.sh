@@ -12,6 +12,10 @@ mkdir -p "$KOUT"
 # merge_config only warns when a symbol does not stick; make that fatal for
 # the lines that matter.
 "$REPO/scripts/check-safety.sh" kconfig "$KOUT/.config"
+# Browser/Desktop mode needs these (desktop.sqfs on the SD card, /usr overlay)
+for o in CONFIG_SQUASHFS_XZ CONFIG_OVERLAY_FS CONFIG_BLK_DEV_LOOP CONFIG_INPUT_UINPUT; do
+	grep -q "^$o=y" "$KOUT/.config" || { echo "kernel: $o did not stick" >&2; exit 1; }
+done
 
 "${KMAKE[@]}" zImage dtbs modules
 

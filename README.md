@@ -15,6 +15,16 @@ and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
 * Launcher screenshots (`azahar_*.png` captured in Azahar; `menu_*.png` full 400×480 dual-screen renders from `ui_menu.c`): [docs/screenshots/](docs/screenshots/)
 * Later phases: [ROADMAP.md](ROADMAP.md)
 
+## Boot modes
+
+* **Console** (default): Linux text console on the top screen, userspace
+  touch keyboard (`ctr-osk`) on the bottom screen.
+* **Browser**: NetSurf (framebuffer frontend) on the top screen via our own
+  libnsfb fbdev/evdev surface (`tools/nsfb-linux`), bottom screen as
+  touchpad or keyboard (SELECT toggles). Shipped as `/linux/desktop.sqfs`,
+  overlaid on `/usr` only in this mode.
+* A full X11/Wayland desktop is not included yet (see ROADMAP.md 4).
+
 ## What this is built from
 
 | part | source | our changes |
@@ -53,6 +63,9 @@ zero NAND write permissions). See [WIFI.md](WIFI.md) section 6.
 ```
 python3 -m unittest discover -s agb_wrapper -v
 make -C launcher/tests test
+make -C tools/ctr-osk test
+tools/nsfb-linux/run-host-test.sh <netsurf-all-3.10 source dir>
+test/qemu/run-browser-test.sh
 python3 tools/ar6014-fwextract/test_fwextract.py <host-built extractor> [extract_wifi.py]
 test/qemu/build-qemu-kernel.sh && test/qemu/build-hostapd.sh
 test/qemu/run-test.sh

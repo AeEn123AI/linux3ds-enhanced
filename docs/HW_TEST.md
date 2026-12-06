@@ -311,6 +311,32 @@ under *Tools → View Last Boot Log*, and a summary line in
 `/linux/logs/launcher.log`). A later `START+POWER` boot no longer overwrites
 the seamless data (it has its own slot in the file).
 
+### 6. Web browser (Browser mode, NetSurf)
+
+Set *Boot* tab → **Start Screen = Web browser** (writes `UI_MODE=browser` to
+`/linux/config.txt`), or type **`browser`** (optionally `browser <URL>`) at
+the console. The browser and its fonts live in `/linux/desktop.sqfs`
+(7.9 MB). It is mounted read-only from the SD card and laid over `/usr`
+only when needed, so the RAM-loaded initramfs stays ~3.6 MB.
+
+* Top screen: NetSurf at 400x240 (each pixel doubled to fill the 800x240
+  wide-mode panel). Home page: `BROWSER_HOME` in `config.txt`
+  (default DuckDuckGo Lite). JavaScript is off (speed/RAM).
+* Bottom screen starts as a **touchpad**: tap = click, drag = scroll, the
+  pointer goes where you touch (bottom screen scaled onto the top screen).
+* **SELECT** switches the bottom screen between touchpad and keyboard
+  (tap the address bar first, then SELECT to type, SELECT again to point).
+* Buttons: **A** click, **B** back, **X/Y** scroll wheel, **L/R** page
+  up/down, **D-pad** arrows, **circle pad** moves the pointer,
+  **SELECT+START** quits back to the console.
+* WiFi connects quietly in the background in Browser mode (no test output).
+* RAM (QEMU, ARM11 MPCore, 256 MB): NetSurf ~11 MB RSS (2 MB anonymous),
+  ~20 MB more page cache from the squashfs. Fits easily on New 3DS; Old
+  3DS (128 MB) should also fit but is untested.
+
+![Browser in QEMU](screenshots/browser-qemu.png)
+![Touchpad card](screenshots/osk-pad.png)
+
 ### Seamless-boot test for this build (please do in this order)
 
 1. Install the new CIA over the old one with FBI, open **linux3ds-enhanced**
@@ -422,5 +448,8 @@ proxy auth is set), or `/linux/config.txt` (if `ROOT_PASSWORD` is set).**
 - [ ] Did typing `home` cleanly reboot back to the 3DS HOME Menu?
 - [ ] Zip of `/linux/logs/NNN/` + `/linux/logs/launcher.log` (and a photo of the
       top screen if it hung/panicked).
+- [ ] Browser mode: did NetSurf come up on the top screen? Touchpad, SELECT
+      keyboard toggle, B = back, SELECT+START quit? Did a real web page load
+      over WiFi (HTTPS)? Send `/linux/logs/NNN/browser.log`.
 - [ ] If SSH worked: `iw dev wlan0 link`, `ping -c 50 <router-ip>`, and rough
       throughput (`ssh root@<ip> 'dd if=/dev/zero bs=1k count=4096' | pv > /dev/null`).

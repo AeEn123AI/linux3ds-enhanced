@@ -75,6 +75,22 @@ The current keyboard lives in the touchscreen driver
 
 ## 4. Full desktop environment
 
+Status (2026-12-06): the Browser mode is in (NetSurf + own libnsfb fbdev
+surface, `/linux/desktop.sqfs` overlaid on `/usr`). A small X11/Wayland
+desktop was evaluated and deliberately not built yet:
+
+* wlroots compositors (cage, labwc) need DRM/KMS; the 3DS kernel only has
+  `simplefb`. Next step: enable `simpledrm` on the two simple-framebuffer
+  nodes (gives `/dev/dri/card*` with no new driver), then try
+  `cage`/`labwc` with the pixman renderer and an output transform.
+* Xorg + `xf86-video-fbdev` works on fbdev with `Option "Rotate" "CW"`,
+  but the top screen runs in 800x240 wide mode (half-width pixels), so X
+  would look squashed. Needs a 400x240 square-pixel top-screen mode (loader
+  + DT width/stride; Luma's normal-mode PDC values are known) or 2x
+  horizontal scaling in the compositor.
+* Budget: Xorg + matchbox/JWM + a terminal ~15-25 MB in the squashfs and
+  ~25-40 MB RAM, so it fits the New 3DS; Old 3DS would need zram (enabled).
+
 * Move from the initramfs to a real root filesystem on the SD's second
   partition: Void Linux (what 3dslinux.org ships for ARMv6) or a buildroot
   image. Keep the SD FAT partition untouched.
