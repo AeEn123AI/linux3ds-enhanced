@@ -129,8 +129,7 @@ static void parse_kv_file(const char *path, bool is_config_txt, L3dsSettings *s)
 			if (iv >= 0 && iv < L3DS_FONT_COUNT)
 				s->console_font = (L3dsConsoleFont)iv;
 		} else if (strcasecmp(k, "ui_mode") == 0) {
-			s->ui_mode = (strcasecmp(v, "browser") == 0 || atoi(v) == 1)
-					     ? L3DS_UI_BROWSER : L3DS_UI_CONSOLE;
+			s->ui_mode = l3ds_ui_parse(v);
 		} else if (strcasecmp(k, "bottom_mode") == 0) {
 			if (strcasecmp(v, "status") == 0 || atoi(v) == 1)
 				s->bottom_mode = L3DS_BOTTOM_STATUS;
@@ -345,12 +344,41 @@ const char *l3ds_bottom_label(L3dsBottomMode m)
 
 const char *l3ds_ui_label(L3dsUiMode m)
 {
-	return m == L3DS_UI_BROWSER ? "Web browser" : "Console";
+	switch (m) {
+	case L3DS_UI_BROWSER: return "Web browser";
+	case L3DS_UI_XFCE:    return "Desktop (XFCE)";
+	case L3DS_UI_ICEWM:   return "Desktop (IceWM)";
+	default:              return "Console";
+	}
 }
 
 const char *l3ds_ui_cfgval(L3dsUiMode m)
 {
-	return m == L3DS_UI_BROWSER ? "browser" : "console";
+	switch (m) {
+	case L3DS_UI_BROWSER: return "browser";
+	case L3DS_UI_XFCE:    return "xfce";
+	case L3DS_UI_ICEWM:   return "icewm";
+	default:              return "console";
+	}
+}
+
+/* ini value -> mode ("desktop" = Xfce, numbers from older launchers) */
+L3dsUiMode l3ds_ui_parse(const char *v)
+{
+	if (!v)
+		return L3DS_UI_CONSOLE;
+	if (strcasecmp(v, "browser") == 0 || strcmp(v, "1") == 0)
+		return L3DS_UI_BROWSER;
+	if (strcasecmp(v, "xfce") == 0 || strcasecmp(v, "desktop") == 0 || strcmp(v, "2") == 0)
+		return L3DS_UI_XFCE;
+	if (strcasecmp(v, "icewm") == 0 || strcmp(v, "3") == 0)
+		return L3DS_UI_ICEWM;
+	return L3DS_UI_CONSOLE;
+}
+
+bool l3ds_ui_is_desktop(L3dsUiMode m)
+{
+	return m == L3DS_UI_XFCE || m == L3DS_UI_ICEWM;
 }
 
 const char *l3ds_bottom_cfgval(L3dsBottomMode m)

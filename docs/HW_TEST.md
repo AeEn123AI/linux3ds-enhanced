@@ -337,6 +337,62 @@ only when needed, so the RAM-loaded initramfs stays ~3.6 MB.
 ![Browser in QEMU](screenshots/browser-qemu.png)
 ![Touchpad card](screenshots/osk-pad.png)
 
+### 7. Desktop (Xfce or IceWM, New 3DS / New 2DS only)
+
+Set *Boot* tab → **Start Screen = Desktop (XFCE)** or **Desktop (IceWM)**
+(writes `UI_MODE=xfce` / `UI_MODE=icewm`), or type `desktop` /
+`desktop icewm` at the console. Both sessions live in `/linux/xfce.sqfs`
+(X server, GTK 3, Xfce 4.20, IceWM 4.1, Thunar, xterm, about 23 MB) and are
+mounted read-only over `/usr` together with `/linux/desktop.sqfs` only
+while the desktop runs.
+
+* **How it is drawn:** X runs on Xvfb at **400x240**, the real shape of the
+  top screen. `ctr-xbridge` copies only what changed to the top screen,
+  rotated, with every pixel doubled for the 800x240 wide mode. Xorg's fbdev
+  driver cannot do that doubling, so with it everything would be squashed
+  to half width.
+* **Xfce:** one 20 px panel at the bottom (apps menu, terminal, files,
+  browser, window list, clock, exit), Home/File System icons, compositor
+  off, no thumbnails, 7 pt DejaVu fonts, compact GTK theme.
+* **IceWM:** the lighter session: taskbar with start menu (terminal, files,
+  browser, exit), same fonts and GTK theme.
+* **Controls (both):**
+  * bottom screen = **touchpad**: the pointer goes where you touch, finger
+    down = left button held (so you can drag)
+  * **SELECT** switches the bottom screen to the keyboard and back
+  * **circle pad** moves the pointer, **A** left click, **R** right click,
+    **B** Escape, **X/Y** scroll, **D-pad** arrow keys
+  * **L** held = Alt (L + drag moves a window that does not fit)
+  * **START** opens the apps menu
+  * **SELECT+START** (or "Exit desktop") goes back to the console
+* **Web browser** on the desktop: the same NetSurf as Browser mode, in a
+  window (libnsfb's X surface).
+* Your desktop settings are saved to `/linux/desktop-config.tar` when you
+  leave. Delete it, or set `DESKTOP_RESET=1` in `config.txt`, to get the
+  defaults back.
+* **Old 3DS / 2DS (128 MB):** the desktop refuses to start and opens the
+  web browser instead (the launcher also warns). `DESKTOP_FORCE=1` in
+  `config.txt` overrides this, at your own risk.
+* Logs: `/linux/logs/NNN/desktop.log`, `xvfb.log` and
+  `desktop-mem-xfce.txt` / `desktop-mem-icewm.txt` (RAM 45 s after start).
+
+![Xfce in QEMU, 400x240](screenshots/xfce-desktop.png)
+![Xfce with Thunar](screenshots/xfce-thunar.png)
+![IceWM with NetSurf](screenshots/icewm-browser.png)
+
+### Desktop test for this build
+
+1. Install the CIA and open the launcher once (it copies `xfce.sqfs`).
+2. *Boot* tab: **Start Screen = Desktop (XFCE)**, **Boot Mode = Shell**,
+   tap **BOOT LINUX** (or `START+POWER` → `linux3ds_enhanced` if seamless
+   boot still fails on your console).
+3. Wait up to ~2 minutes. Check: does the desktop show with the panel at
+   the bottom and correct proportions (round icons look round)? Touch,
+   SELECT keyboard, typing into Terminal, START menu, L + drag, browser.
+4. SELECT+START back to the console, then `desktop icewm` and repeat.
+5. Send back `/linux/logs/NNN/` (`desktop.log`, `xvfb.log`,
+   `desktop-mem-*.txt`) and a photo of each desktop.
+
 ### Seamless-boot test for this build (please do in this order)
 
 1. Install the new CIA over the old one with FBI, open **linux3ds-enhanced**
@@ -370,7 +426,8 @@ Extract `linux3ds-enhanced-sd.zip` to the **root** of the SD card:
 /linux/nintendo3ds_ctr.dtb            device tree, Old 3DS
 /linux/arm9linuxfw.bin                ARM9 helper (with the NAND guard)
 /linux/initramfs.cpio.gz              root filesystem (in RAM)
-/linux/desktop.sqfs                   web browser + fonts (only mounted in Browser mode)
+/linux/desktop.sqfs                   web browser + fonts (only mounted in Browser/Desktop mode)
+/linux/xfce.sqfs                      X, GTK, Xfce and IceWM (only mounted in Desktop mode)
 /linux/config.txt                     settings
 /linux/wpa_supplicant.conf.example    WiFi settings template
 /linux/BUILD-INFO.txt                 versions + checksums
@@ -451,5 +508,9 @@ proxy auth is set), or `/linux/config.txt` (if `ROOT_PASSWORD` is set).**
 - [ ] Browser mode: did NetSurf come up on the top screen? Touchpad, SELECT
       keyboard toggle, B = back, SELECT+START quit? Did a real web page load
       over WiFi (HTTPS)? Send `/linux/logs/NNN/browser.log`.
+- [ ] Desktop mode (New 3DS): did Xfce and IceWM come up with the right
+      proportions? Touch pointer, SELECT keyboard, START menu, L + drag,
+      terminal typing, NetSurf window, SELECT+START back to the console?
+      Send `desktop.log`, `xvfb.log`, `desktop-mem-*.txt`.
 - [ ] If SSH worked: `iw dev wlan0 link`, `ping -c 50 <router-ip>`, and rough
       throughput (`ssh root@<ip> 'dd if=/dev/zero bs=1k count=4096' | pv > /dev/null`).

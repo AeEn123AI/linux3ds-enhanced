@@ -23,7 +23,12 @@ and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
   libnsfb fbdev/evdev surface (`tools/nsfb-linux`), bottom screen as
   touchpad or keyboard (SELECT toggles). Shipped as `/linux/desktop.sqfs`,
   overlaid on `/usr` only in this mode.
-* A full X11/Wayland desktop is not included yet (see ROADMAP.md 4).
+* **Desktop (XFCE)** and **Desktop (IceWM)** (New 3DS only): Xfce 4.20 or
+  IceWM 4.1 on Xvfb at the true 400x240 aspect, shown on the top screen by
+  `tools/ctr-xbridge` (XDAMAGE copy, rotation, 2x pixels for the 800x240
+  wide mode, 3DS input via XTEST). Shipped as `/linux/xfce.sqfs`, mounted
+  on top of `desktop.sqfs` only in this mode. Old 3DS falls back to the
+  browser.
 
 ## What this is built from
 
@@ -66,6 +71,8 @@ make -C launcher/tests test
 make -C tools/ctr-osk test
 tools/nsfb-linux/run-host-test.sh <netsurf-all-3.10 source dir>
 test/qemu/run-browser-test.sh
+tools/ctr-xbridge/run-host-test.sh
+test/qemu/run-desktop-test.sh xfce     # and: icewm
 python3 tools/ar6014-fwextract/test_fwextract.py <host-built extractor> [extract_wifi.py]
 test/qemu/build-qemu-kernel.sh && test/qemu/build-hostapd.sh
 test/qemu/run-test.sh
@@ -85,6 +92,9 @@ test/qemu/run-test.sh
   logs, and optional synthetic `nwm.app` to run the real CIA in Azahar.
 * `test_fwextract.py`: synthetic NCCH files (both NWM pool layouts, plain and
   LZ `.code`, malformed inputs).
+* `run-desktop-test.sh`: boots the real initramfs + both squashfs images on
+  QEMU (256 MB like a New 3DS) with UI_MODE=xfce or icewm, opens a terminal,
+  Thunar and NetSurf, and records startup time, RAM and 400x240 screenshots.
 * `run-test.sh`: boots the real initramfs on QEMU `realview-eb-mpcore` three
   times (including `mac80211_hwsim` fake WPA2 AP, redaction, DHCP, ping, SSH).
 

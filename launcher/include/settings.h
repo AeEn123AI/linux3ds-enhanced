@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define L3DS_LAUNCHER_VERSION "0.3.0"
+#define L3DS_LAUNCHER_VERSION "0.4.0"
 
 typedef enum {
 	L3DS_BOOT_AUTO_WIFI = 0,   /* AUTO_TEST=1: run wifi-test automatically */
@@ -32,6 +32,8 @@ typedef enum {
 typedef enum {
 	L3DS_UI_CONSOLE = 0,       /* text console + touch keyboard */
 	L3DS_UI_BROWSER,           /* NetSurf web browser on the top screen */
+	L3DS_UI_XFCE,              /* Xfce desktop (New 3DS only) */
+	L3DS_UI_ICEWM,             /* IceWM desktop (New 3DS only) */
 	L3DS_UI_COUNT
 } L3dsUiMode;
 
@@ -53,7 +55,7 @@ typedef struct {
 	char cmdline_extra[192];
 
 	/* Screen */
-	L3dsUiMode ui_mode;        /* UI_MODE=console|browser */
+	L3dsUiMode ui_mode;        /* UI_MODE=console|browser|xfce|icewm */
 	L3dsConsoleFont console_font;
 	L3dsBottomMode bottom_mode;
 	int brightness;            /* 0 = keep Horizon level, 1..5 */
@@ -100,6 +102,8 @@ const char *l3ds_font_bootarg(L3dsConsoleFont f);
 const char *l3ds_bottom_label(L3dsBottomMode m);
 const char *l3ds_ui_label(L3dsUiMode m);
 const char *l3ds_ui_cfgval(L3dsUiMode m);
+L3dsUiMode l3ds_ui_parse(const char *v);
+bool l3ds_ui_is_desktop(L3dsUiMode m);
 const char *l3ds_bottom_cfgval(L3dsBottomMode m);
 const char *l3ds_slot_sel_label(L3dsWifiSlotSelection sel);
 

@@ -75,29 +75,53 @@ The current keyboard lives in the touchscreen driver
 
 ## 4. Full desktop environment
 
-Status (2026-12-06): the Browser mode is in (NetSurf + own libnsfb fbdev
-surface, `/linux/desktop.sqfs` overlaid on `/usr`). A small X11/Wayland
-desktop was evaluated and deliberately not built yet:
+Status (2026-12-06, v0.4.0): **built, QEMU-tested, not yet tried on a 3DS.**
+Two sessions, both picked in the launcher (*Start Screen*):
 
-* wlroots compositors (cage, labwc) need DRM/KMS; the 3DS kernel only has
-  `simplefb`. Next step: enable `simpledrm` on the two simple-framebuffer
-  nodes (gives `/dev/dri/card*` with no new driver), then try
-  `cage`/`labwc` with the pixman renderer and an output transform.
-* Xorg + `xf86-video-fbdev` works on fbdev with `Option "Rotate" "CW"`,
-  but the top screen runs in 800x240 wide mode (half-width pixels), so X
-  would look squashed. Needs a 400x240 square-pixel top-screen mode (loader
-  + DT width/stride; Luma's normal-mode PDC values are known) or 2x
-  horizontal scaling in the compositor.
-* Budget: Xorg + matchbox/JWM + a terminal ~15-25 MB in the squashfs and
-  ~25-40 MB RAM, so it fits the New 3DS; Old 3DS would need zram (enabled).
+* **Desktop (XFCE):** Xfce 4.20 (xfwm4 without compositor, xfce4-panel,
+  xfdesktop, Thunar, xfsettingsd/xfconf, xterm), compact GTK theme.
+* **Desktop (IceWM):** IceWM 4.1 with the same apps.
 
-* Move from the initramfs to a real root filesystem on the SD's second
-  partition: Void Linux (what 3dslinux.org ships for ARMv6) or a buildroot
-  image. Keep the SD FAT partition untouched.
-* Lightweight X11 or a wlroots compositor (cage/labwc) on the top screen,
-  with the bottom screen as keyboard/touchpad (see 1).
-* zram swap. 256 MB on N3DS is workable for a terminal-centric desktop.
-* Networking UX: a small NetworkManager-less WiFi picker using wpa_cli.
+How it works and why:
+
+* **Xvfb + `ctr-xbridge`, not Xorg + `xf86-video-fbdev`.** The top screen
+  runs in the 800x240 wide mode, whose pixels are half as wide as tall.
+  Xorg's fbdev driver can rotate but cannot scale, and GTK/Xft cannot
+  scale one axis, so everything would be squashed to half width (DPI tricks
+  only change both axes). So X runs at **400x240**, the real shape of the
+  screen, and the bridge copies only damaged rectangles (XDAMAGE) to
+  `/dev/fb0`, rotated and with every pixel doubled. Input goes in through
+  XTEST (touch = absolute pointer, circle pad, buttons, ctr-osk keyboard).
+  Xfbdev/kdrive is gone upstream since xorg-server 1.20.
+* Files: `/linux/xfce.sqfs` (23.6 MB xz: X server, GTK 3, Xfce, IceWM,
+  icons pruned to 16..32 px), mounted over `/usr` on top of
+  `/linux/desktop.sqfs` (browser, 8.0 MB) only in desktop mode. The
+  initramfs is unchanged (3.6 MB).
+* NetSurf on the desktop is the same `netsurf-fb` binary using libnsfb's
+  X (xcb) surface in a window (no GTK NetSurf build needed).
+
+Measured in QEMU realview-eb-mpcore, 2 x ARM11, 256 MB (like a New 3DS),
+`free` "used" (the console alone is ~8 MB; squashfs page cache comes on top
+but is reclaimable):
+
+| | idle | + terminal + Thunar | + NetSurf window | available after |
+|---|---|---|---|---|
+| Xfce  | 30 MB | 36 MB | 39 MB | 194 MB |
+| IceWM | 16 MB | 25 MB | 28 MB | 205 MB |
+
+Startup to an idle screen in QEMU (emulated CPU, so only a relative
+number): Xfce ~69 s, IceWM ~9 s. Real hardware should be faster but is
+unmeasured.
+
+* **Old 3DS (128 MB):** the desktop refuses to start (RAM check), opens the
+  browser instead; the launcher warns. Probably workable with IceWM + zram,
+  untested (`DESKTOP_FORCE=1`).
+* Next: test on hardware; tune xfwm4/IceWM sizes from photos; persist
+  `$HOME` on the SD card; a small WiFi picker (wpa_cli) for the panel;
+  maybe `simpledrm` + a wlroots compositor later (would need the same 2x
+  scaling as an output transform).
+* Later: a real root filesystem on a second SD partition (Void Linux or a
+  buildroot image) for installing more software.
 
 ## 5. Safety work that should stay with every phase
 

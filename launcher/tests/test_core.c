@@ -650,6 +650,50 @@ static void put_slot(char *img, unsigned i, const char *txt)
 	sec[511] = '\n';
 }
 
+static void test_ui_modes(void)
+{
+	assert(l3ds_ui_parse("console") == L3DS_UI_CONSOLE);
+	assert(l3ds_ui_parse("browser") == L3DS_UI_BROWSER);
+	assert(l3ds_ui_parse("1") == L3DS_UI_BROWSER);
+	assert(l3ds_ui_parse("desktop") == L3DS_UI_XFCE);
+	assert(l3ds_ui_parse("XFCE") == L3DS_UI_XFCE);
+	assert(l3ds_ui_parse("icewm") == L3DS_UI_ICEWM);
+	assert(l3ds_ui_parse("bogus") == L3DS_UI_CONSOLE);
+	assert(l3ds_ui_parse(NULL) == L3DS_UI_CONSOLE);
+	for (int m = 0; m < L3DS_UI_COUNT; m++) {
+		assert(l3ds_ui_parse(l3ds_ui_cfgval((L3dsUiMode)m)) == (L3dsUiMode)m);
+		assert(strlen(l3ds_ui_label((L3dsUiMode)m)) <= 15); /* fits the menu */
+	}
+	assert(strcmp(l3ds_ui_label(L3DS_UI_XFCE), "Desktop (XFCE)") == 0);
+	assert(strcmp(l3ds_ui_label(L3DS_UI_ICEWM), "Desktop (IceWM)") == 0);
+	assert(l3ds_ui_is_desktop(L3DS_UI_XFCE) && l3ds_ui_is_desktop(L3DS_UI_ICEWM));
+	assert(!l3ds_ui_is_desktop(L3DS_UI_BROWSER));
+
+	/* survives the ini round trip and lands in config.txt */
+	char dir[] = "/tmp/l3ds-ui-XXXXXX";
+	assert(mkdtemp(dir));
+	char ini[256], cfg[256];
+	snprintf(ini, sizeof(ini), "%s/launcher.ini", dir);
+	snprintf(cfg, sizeof(cfg), "%s/config.txt", dir);
+	L3dsSettings s, r;
+	l3ds_settings_defaults(&s);
+	s.ui_mode = L3DS_UI_ICEWM;
+	assert(l3ds_settings_save_ini(&s, ini) == 0);
+	l3ds_settings_defaults(&r);
+	l3ds_settings_load(&r, ini, NULL);
+	assert(r.ui_mode == L3DS_UI_ICEWM);
+	assert(l3ds_settings_export_config_txt(&s, NULL, cfg) == 0);
+	FILE *f = fopen(cfg, "r");
+	char buf[4096];
+	size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+	buf[n] = 0;
+	fclose(f);
+	assert(strstr(buf, "UI_MODE=icewm\n"));
+	unlink(ini);
+	unlink(cfg);
+	rmdir(dir);
+}
+
 static void test_boot_trace_roundtrip(void)
 {
 	size_t len = (size_t)L3DS_TRACE_SECTORS * 512u;
@@ -745,6 +789,7 @@ int main(void)
 	RUN_TEST(test_nwm_read_all_strategy);
 	RUN_TEST(test_sd_install_settings_and_uninstall);
 	RUN_TEST(test_boot_trace_roundtrip);
+	RUN_TEST(test_ui_modes);
 	printf("All %d launcher core test suites PASSED.\n", g_pass);
 	return 0;
 }

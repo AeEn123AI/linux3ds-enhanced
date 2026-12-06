@@ -1,0 +1,76 @@
+#!/bin/sh
+# QEMU desktop test only: wait for the desktop to settle, grab the X screen
+# (400x240, the real top-screen resolution), open a terminal + Thunar, grab
+# again, then let /usr/bin/desktop's memory probe run and report.
+[ "$1" = start ] || exit 0
+(
+	. /usr/lib/linux3ds/common.sh
+	sess=$(cfg UI_MODE xfce)
+	L=$SDL/logs
+	D="$LOGDIR/desktop.log"
+	# ready = the panel/taskbar is drawn (bottom row is not the backdrop
+	# colour any more) and the screen has then been idle for 4 s
+	X=/tmp/.l3ds-x/Xvfb_screen0
+	be32() { od -An -tu1 -j"$1" -N4 "$X" | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }'; }
+	px() { # BGR hex of pixel (200, 236)
+		[ -f "$X" ] || return
+		o=$(( $(be32 0) + $(be32 76) * 12 + (236 * 400 + 200) * 4 ))
+		od -An -tx1 -j"$o" -N3 "$X" | tr -d ' \n'
+	}
+	i=0
+	while ! grep -q 'session: panel and desktop started' "$D" 2>/dev/null ||
+	      [ "$(px)" = 553a24 ] || [ "$(px)" = 000000 ] || [ -z "$(px)" ]; do
+		sleep 1; i=$((i + 1))
+		[ $i -gt 900 ] && break
+	done
+	tp=$(cut -d' ' -f1 /proc/uptime)
+	ready() {
+		awk -v p="$tp" '/screen idle at uptime/ { for (i = 1; i <= NF; i++) if ($i == "uptime") t = $(i + 1);
+		                                          if (t + 0 > p - 1) { print t; exit } }' "$D" 2>/dev/null
+	}
+	while [ -z "$(ready)" ]; do
+		sleep 2; i=$((i + 2))
+		[ $i -gt 1200 ] && break
+	done
+	t0=$(sed -n 's/^\[\([0-9.]*\)\] starting .*/\1/p' "$D" | head -n1)
+	t1=$(ready)
+	echo "deskprobe: ready at ${t1:-?} (started ${t0:-?})" > /dev/console
+	cp /tmp/.l3ds-x/Xvfb_screen0 "$L/x-$sess-idle.xwd"
+	export DISPLAY=:0 HOME=/root XDG_CONFIG_HOME=/root/.config NO_AT_BRIDGE=1
+	export XDG_RUNTIME_DIR=/run/user/0
+	export DBUS_SESSION_BUS_ADDRESS=$(cat /run/l3ds-desktop/dbus-address 2>/dev/null)
+	{
+		echo "startup: desktop started at uptime $t0 s, screen idle at $t1 s"
+		awk -v a="$t0" -v b="$t1" 'BEGIN { if (a && b) printf "startup_seconds=%.1f\n", b - a }'
+		echo "== idle"; free
+		for p in /proc/[0-9]*; do
+			n=$(sed -n 's/^Name:[[:space:]]*//p' "$p/status" 2>/dev/null)
+			r=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\).*/\1/p' "$p/status" 2>/dev/null)
+			[ -n "$r" ] && echo "$r $n"
+		done | sort -rn | head -n 10
+	} > "$L/deskprobe-$sess.txt"
+	l3ds-terminal > /dev/null 2>&1 &
+	sleep 40
+	thunar /root > "$L/thunar-$sess.log" 2>&1 &
+	sleep 60
+	cp /tmp/.l3ds-x/Xvfb_screen0 "$L/x-$sess-apps.xwd"
+	{
+		echo "== terminal + thunar open"
+		free
+		for p in /proc/[0-9]*; do
+			n=$(sed -n 's/^Name:[[:space:]]*//p' "$p/status" 2>/dev/null)
+			r=$(sed -n 's/^VmRSS:[[:space:]]*\([0-9]*\).*/\1/p' "$p/status" 2>/dev/null)
+			[ -n "$r" ] && echo "$r $n"
+		done | sort -rn | head -n 15
+		echo "mounts:"; grep -E 'squashfs|overlay' /proc/mounts
+	} >> "$L/deskprobe-$sess.txt"
+	# NetSurf in a window (libnsfb X surface)
+	browser-x "file://$SDL/test.html" > "$L/browser-x-$sess.log" 2>&1 &
+	sleep 60
+	cp /tmp/.l3ds-x/Xvfb_screen0 "$L/x-$sess-browser.xwd"
+	{ echo "== + NetSurf window"; free; grep -E 'VmRSS' /proc/$(pidof netsurf-fb | cut -d' ' -f1)/status 2>/dev/null; } >> "$L/deskprobe-$sess.txt"
+	# the desktop's own memory probe (DESKTOP_MEMPROBE_S) has run by now
+	cp "$LOGDIR/desktop.log" "$LOGDIR"/desktop-mem-*.txt "$LOGDIR/xvfb.log" "$L/" 2>/dev/null
+	sync
+	echo "deskprobe done" > /dev/console
+) < /dev/null > /dev/null 2>&1 &

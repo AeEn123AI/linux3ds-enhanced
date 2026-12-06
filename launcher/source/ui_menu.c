@@ -129,7 +129,8 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
 		snprintf(label, lcap, "Start Screen");
 		snprintf(val, vcap, "%s", l3ds_ui_label(s->ui_mode));
-		*val_col = s->ui_mode == L3DS_UI_BROWSER ? COL_SKY : COL_EMERALD_LT;
+		*val_col = s->ui_mode == L3DS_UI_CONSOLE ? COL_EMERALD_LT
+			 : l3ds_ui_is_desktop(s->ui_mode) ? COL_AMBER : COL_SKY;
 	} else if (tab == L3DS_TAB_BOOT) {
 		switch (idx - 1) {
 		case 0:
@@ -422,7 +423,9 @@ static void draw_top_boot_panel(const L3dsAppState *app, L3dsSurface *top)
 	ui_draw_text(top, 22, 94, L3DS_FONT_SM, COL_TEXT_SUB, line);
 
 	snprintf(line, sizeof(line), "Start: %-9s Font: %-12.12s Bottom: %s",
-		 s->ui_mode == L3DS_UI_BROWSER ? "Browser" : "Console",
+		 s->ui_mode == L3DS_UI_BROWSER ? "Browser"
+		 : s->ui_mode == L3DS_UI_XFCE ? "XFCE"
+		 : s->ui_mode == L3DS_UI_ICEWM ? "IceWM" : "Console",
 		 l3ds_font_label(s->console_font),
 		 l3ds_bottom_label(s->bottom_mode));
 	ui_draw_text(top, 22, 109, L3DS_FONT_SM, COL_TEXT_SUB, line);
@@ -1219,9 +1222,16 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
 		s->ui_mode = (L3dsUiMode)(((int)s->ui_mode + L3DS_UI_COUNT + dir) % L3DS_UI_COUNT);
 		settings_dirty = true;
-		set_toast(app, COL_SKY, s->ui_mode == L3DS_UI_BROWSER
-			  ? "Linux will open the web browser (SELECT+START quits)."
-			  : "Linux will start at the text console.");
+		if (l3ds_ui_is_desktop(s->ui_mode) && !app->is_new3ds)
+			set_toast(app, COL_AMBER, "Desktop needs a New 3DS (256 MB). This console will open the browser.");
+		else if (s->ui_mode == L3DS_UI_XFCE)
+			set_toast(app, COL_SKY, "Linux will open the Xfce desktop (SELECT+START quits).");
+		else if (s->ui_mode == L3DS_UI_ICEWM)
+			set_toast(app, COL_SKY, "Linux will open the IceWM desktop (SELECT+START quits).");
+		else
+			set_toast(app, COL_SKY, s->ui_mode == L3DS_UI_BROWSER
+				  ? "Linux will open the web browser (SELECT+START quits)."
+				  : "Linux will start at the text console.");
 	} else if (tab == L3DS_TAB_BOOT) {
 		switch (idx - 1) {
 		case 0:
