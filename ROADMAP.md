@@ -107,10 +107,10 @@ but is reclaimable):
 | | idle | + terminal + Thunar | + NetSurf window | available after |
 |---|---|---|---|---|
 | Xfce  | 30 MB | 36 MB | 39 MB | 194 MB |
-| IceWM | 16 MB | 25 MB | 28 MB | 205 MB |
+| IceWM | 17 MB | 25 MB | 28 MB | 205 MB |
 
 Startup to an idle screen in QEMU (emulated CPU, so only a relative
-number): Xfce ~69 s, IceWM ~9 s. Real hardware should be faster but is
+number): Xfce ~69 s, IceWM ~8 s. Real hardware should be faster but is
 unmeasured.
 
 * **Old 3DS (128 MB):** the desktop refuses to start (RAM check), opens the

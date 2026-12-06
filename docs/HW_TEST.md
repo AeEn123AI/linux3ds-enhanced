@@ -378,6 +378,7 @@ while the desktop runs.
 
 ![Xfce in QEMU, 400x240](screenshots/xfce-desktop.png)
 ![Xfce with Thunar](screenshots/xfce-thunar.png)
+![IceWM](screenshots/icewm-desktop.png)
 ![IceWM with NetSurf](screenshots/icewm-browser.png)
 
 ### Desktop test for this build

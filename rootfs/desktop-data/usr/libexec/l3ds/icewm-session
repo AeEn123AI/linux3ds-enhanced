@@ -12,5 +12,12 @@ while ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id' &
 	sleep 0.1
 	i=$((i + 1))
 done
+# IceWM builds its taskbar from its idle handler, which only runs after X
+# events; on a quiet screen nothing arrives until the first touch, so poke
+# it with a few root property changes
+for n in 1 2 3 4 5; do
+	xprop -root -f _L3DS_PING 32c -set _L3DS_PING $n 2>/dev/null
+	sleep 0.3
+done
 echo "[$(cut -d' ' -f1 /proc/uptime)] icewm-session: panel and desktop started"
 wait

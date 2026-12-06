@@ -9,7 +9,7 @@
 	L=$SDL/logs
 	D="$LOGDIR/desktop.log"
 	# ready = the panel/taskbar is drawn (bottom row is not the backdrop
-	# colour any more) and the screen has then been idle for 4 s
+	# colour any more), then the screen has stopped changing
 	X=/tmp/.l3ds-x/Xvfb_screen0
 	be32() { od -An -tu1 -j"$1" -N4 "$X" | awk '{ print $1 * 16777216 + $2 * 65536 + $3 * 256 + $4 }'; }
 	px() { # BGR hex of pixel (200, 236)
@@ -19,19 +19,26 @@
 	}
 	i=0
 	while ! grep -q 'session: panel and desktop started' "$D" 2>/dev/null ||
-	      [ "$(px)" = 553a24 ] || [ "$(px)" = 000000 ] || [ -z "$(px)" ]; do
+	      [ "$(px)" = 553a24 ] || [ -z "$(px)" ] ||
+	      { [ "$sess" = xfce ] && [ "$(px)" = 000000 ]; }; do	# IceWM's taskbar is black
 		sleep 1; i=$((i + 1))
 		[ $i -gt 900 ] && break
 	done
-	tp=$(cut -d' ' -f1 /proc/uptime)
-	ready() {
-		awk -v p="$tp" '/screen idle at uptime/ { for (i = 1; i <= NF; i++) if ($i == "uptime") t = $(i + 1);
-		                                          if (t + 0 > p - 1) { print t; exit } }' "$D" 2>/dev/null
+	# then: the latest "screen idle" line, once no newer one has appeared
+	# for a while (the panel may have been drawn before the marker)
+	last() {
+		awk '/screen idle at uptime/ { for (i = 1; i <= NF; i++) if ($i == "uptime") t = $(i + 1) }
+		     END { print t }' "$D" 2>/dev/null
 	}
-	while [ -z "$(ready)" ]; do
-		sleep 2; i=$((i + 2))
+	prev=""
+	while :; do
+		sleep 6; i=$((i + 6))
+		cur=$(last)
+		[ -n "$cur" ] && [ "$cur" = "$prev" ] && break
+		prev=$cur
 		[ $i -gt 1200 ] && break
 	done
+	ready() { echo "$prev"; }
 	t0=$(sed -n 's/^\[\([0-9.]*\)\] starting .*/\1/p' "$D" | head -n1)
 	t1=$(ready)
 	echo "deskprobe: ready at ${t1:-?} (started ${t0:-?})" > /dev/console
