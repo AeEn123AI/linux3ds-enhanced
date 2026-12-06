@@ -91,3 +91,12 @@ The current keyboard lives in the touchscreen driver
   `CFG9_SDMMCCTL` or the OTP/boot ROM lock registers.
 * If a root filesystem on SD is added: always `sync`/umount before power-off.
   Consider a power-button handler that does that.
+
+## 6. Ideas parking lot (Alfie, 2026-12-05, not started)
+
+* Run normal 3DS software inside Linux, Azahar style: HLE the Horizon
+  kernel and system services in userspace (or port Azahar itself). Needs the
+  PICA200 GPU access question from the stereo/Mesa notes answered first.
+  Native ARM11 code could in theory run directly (same CPU), so it would be
+  more like a Horizon compatibility layer than a full emulator. Very much a
+  "later, for fun" item.
