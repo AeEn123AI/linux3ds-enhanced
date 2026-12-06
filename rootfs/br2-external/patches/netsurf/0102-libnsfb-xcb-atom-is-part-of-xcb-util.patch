@@ -1,0 +1,12 @@
+--- a/libnsfb/Makefile	2026-12-06 13:13:08.712148994 +0000
++++ b/libnsfb/Makefile	2026-12-06 13:13:08.716149013 +0000
+@@ -40,7 +40,8 @@
+   CFLAGS := $(CFLAGS) -Dinline="__inline__"
+ endif
+ 
+-NSFB_XCB_PKG_NAMES := xcb xcb-icccm xcb-image xcb-keysyms xcb-atom
++# linux3ds-enhanced: xcb-atom.pc was folded into xcb-util 0.3.8+
++NSFB_XCB_PKG_NAMES := xcb xcb-icccm xcb-image xcb-keysyms xcb-util
+ 
+ # determine which surface handlers can be compiled based upon avalable library
+ $(eval $(call pkg_config_package_available,NSFB_VNC_AVAILABLE,libvncserver))

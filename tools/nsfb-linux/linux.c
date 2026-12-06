@@ -438,6 +438,11 @@ static void read_dev(nsfb_t *nsfb, struct lpriv *lp, struct evdev *ed)
 					lp->t_y = ev->value;
 				} else if (ev->type == EV_SYN && ev->code == SYN_REPORT) {
 					touch_sync(nsfb, lp, ed, lp->t_seen, lp->t_x, lp->t_y);
+				} else if (ev->type == EV_REL && ev->code == REL_X) {
+					/* the 3DS circle pad lives on the touch device */
+					q_push(lp, NSFB_EVENT_MOVE_RELATIVE, 0, ev->value, 0);
+				} else if (ev->type == EV_REL && ev->code == REL_Y) {
+					q_push(lp, NSFB_EVENT_MOVE_RELATIVE, 0, 0, ev->value);
 				}
 				continue;
 			}
