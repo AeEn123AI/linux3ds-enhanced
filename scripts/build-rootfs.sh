@@ -12,7 +12,7 @@ make -C "$BR" O="$BOUT" BR2_EXTERNAL="$REPO/rootfs/br2-external" linux3ds_wifi_d
 # Optional (CI): LINUX3DS_BR_CCACHE=1 turns on buildroot's ccache (cache dir
 # from $BR2_CCACHE_DIR). Build-speed only, the images stay the same.
 if [ "${LINUX3DS_BR_CCACHE:-0}" = 1 ]; then
-	echo 'BR2_CCACHE=y' >> "$BOUT/.config"
+	printf 'BR2_CCACHE=y\nBR2_CCACHE_INITIAL_SETUP="--max-size=3G"\n' >> "$BOUT/.config"
 	make -C "$BOUT" olddefconfig >/dev/null
 	grep -q '^BR2_CCACHE=y' "$BOUT/.config" || { echo "BR2_CCACHE did not stick" >&2; exit 1; }
 fi

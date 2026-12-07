@@ -58,7 +58,7 @@ mmd -i "$MT" ::/linux
 mcopy -i "$MT" "$T/config.txt" "$T/test.html" "$T/p2.html" "$SQFS" ::/linux/
 
 echo "--- QEMU browser boot"
-timeout 420 qemu-system-arm -M realview-eb-mpcore -smp 2 -m 256M \
+timeout 720 qemu-system-arm -M realview-eb-mpcore -smp 2 -m 256M \
 	-kernel "$ZIMAGE" -dtb "$DTB" -initrd "$T/initrd.gz" \
 	-append "console=ttyAMA0 rdinit=/init loglevel=6 panic=-1" \
 	-drive if=sd,format=raw,file="$IMG" \
@@ -66,7 +66,7 @@ timeout 420 qemu-system-arm -M realview-eb-mpcore -smp 2 -m 256M \
 	-monitor unix:"$T/mon.sock",server,nowait -no-reboot &
 qpid=$!
 i=0
-while [ $i -lt 240 ]; do
+while [ $i -lt 540 ]; do	# slow CI runners can sit ~200 s in "crng init"
 	grep -q 'memprobe done' "$T/console.log" 2>/dev/null && break
 	kill -0 $qpid 2>/dev/null || break
 	sleep 1; i=$((i + 1))

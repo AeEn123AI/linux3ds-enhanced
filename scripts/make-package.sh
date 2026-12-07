@@ -50,7 +50,7 @@ BUILT=$(date -u ${SOURCE_DATE_EPOCH:+-d "@$SOURCE_DATE_EPOCH"} +%Y-%m-%dT%H:%MZ)
 	echo "loader: $(git -C "$SRC/fll" rev-parse --short HEAD)  arm9linuxfw: $(git -C "$SRC/a9fw" rev-parse --short HEAD)"
 	echo "repo:   $(git -C "$REPO" rev-parse --short HEAD)"
 	echo
-	(cd "$SDP" && find . -type f | sort | xargs sha256sum)
+	(cd "$SDP" && find . -type f | LC_ALL=C sort | xargs sha256sum)
 } > "$SDP/linux/BUILD-INFO.txt"
 (cd "$SDP" && l3ds_zip ../linux3ds-enhanced-sd.zip)
 ls -l "$P/linux3ds-enhanced-sd.zip"

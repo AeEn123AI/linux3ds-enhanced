@@ -63,7 +63,7 @@ extractor" comparison.
 | cache | key | contents |
 |---|---|---|
 | `br-dl-<hash>` | hash of `fetch-sources.sh` + `rootfs/br2-external/{configs,package}` | buildroot `dl/` (source tarballs, Bootlin toolchain), ~0.7 GB |
-| `ccache-linux-<run>` | new each run, restores the newest `ccache-linux-*` | ccache for the 3DS/QEMU kernels (1 GB cap) and for buildroot (`BR2_CCACHE`, 3 GB cap) |
+| `ccache-linux-<run>` | new each run, restores the newest `ccache-linux-*` | ccache for the 3DS/QEMU kernels (1 GB cap) and for buildroot (`BR2_CCACHE`, 3 GB cap); ~250 MB compressed after a cold build |
 | `ccache-kernel-ci-<run>` | new each run | kernel ccache for the `ci.yml` safety build |
 
 ccache only makes the build faster. A cache hit gives the same object file

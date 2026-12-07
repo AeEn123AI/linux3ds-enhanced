@@ -27,10 +27,11 @@ step() { # name command...
 
 step fetch-sources scripts/fetch-sources.sh
 step build-kernel scripts/build-kernel.sh
-# buildroot's own ccache honours CCACHE_MAXSIZE too
-CCACHE_MAXSIZE=3G step build-rootfs scripts/build-rootfs.sh
-ccache -s -d /work/cache/ccache-kernel || true
-B=$OUT/buildroot/host/bin/ccache; [ -x "$B" ] && CCACHE_DIR=$BR2_CCACHE_DIR "$B" -s || true
+step build-rootfs scripts/build-rootfs.sh
+echo "kernel ccache:"; ccache -s -d /work/cache/ccache-kernel || true
+# buildroot's ccache is patched to read BR_CACHE_DIR instead of CCACHE_DIR
+B=$OUT/buildroot/host/bin/ccache
+if [ -x "$B" ]; then echo "buildroot ccache:"; BR_CACHE_DIR=$BR2_CCACHE_DIR "$B" -s || true; fi
 
 A=/work/artifacts
 cp "$OUT/kernel/.config" "$A/kernel.config"
