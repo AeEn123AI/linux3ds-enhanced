@@ -5,6 +5,17 @@ Linux running directly on the Nintendo 3DS (no Horizon), on a current kernel
 desktop / web browser mode and a **single-CIA HOME Menu launcher**, and with
 the console's NAND locked away from everything that runs.
 
+<p align="center">
+  <img src="docs/screenshots/real-n3ds-xfce.jpg" width="420"
+       alt="A New 3DS XL running the XFCE desktop: a terminal showing uname -a and NetSurf showing example.com on the top screen, the touch keyboard on the bottom screen">
+  <br>
+  <em>A real New 3DS XL running v0.4.1 (chainload boot): XFCE with a terminal and NetSurf over WiFi on the top screen, the touch keyboard on the bottom.</em>
+</p>
+
+> [!WARNING]
+> **Seamless boot (BOOT LINUX in the HOME Menu app) is not working yet** (black top screen, noise on the bottom one).
+> Use the chainloader menu instead: hold **START** while powering on and pick `linux3ds_enhanced`.
+
 (Formerly *linux3ds-wifi*. The SD layout is unchanged: everything still lives
 in `/linux`; only the Luma payload was renamed to `linux3ds_enhanced.firm`,
 and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
