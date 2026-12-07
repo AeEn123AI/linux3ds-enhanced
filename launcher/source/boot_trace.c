@@ -55,10 +55,15 @@ const char *l3ds_kstage_name(unsigned st)
 	case 0x30: return "setup_arch done, ring console up";
 	case 0x38: return "IRQ controller init";
 	case 0x50: return "init_machine (devices being created)";
-	case 0x60: return "SD driver waiting for ARM9 (trace complete)";
+	case 0x60: return "userspace asked for the SD card (trace complete)";
 	case 0x61: return "SD driver owns the card";
 	case 0x70: return "late_initcall (almost at userspace)";
-	default: return "unknown stage";
+	case 0x80: return "userspace: /init started";
+	case 0x81: return "userspace: S05sd asking for the SD card";
+	default:
+		if ((st & 0xFFu) > 0x81u && (st & 0xFFu) <= 0xEFu)
+			return "userspace step";
+		return "unknown stage";
 	}
 }
 

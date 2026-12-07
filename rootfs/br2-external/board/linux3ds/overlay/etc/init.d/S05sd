@@ -79,6 +79,16 @@ cleanup_temp_agb_firm() {
 
 start() {
 	mkdir -p $SD
+	# Seamless (HOME Menu) boots: the ARM9 loader is still recording the
+	# boot trace on the card and the kernel holds the SD host back until we
+	# ask. Leave a breadcrumb, then have the ARM9 save the trace and let go.
+	bt=/sys/module/boottrace/parameters
+	SEAMLESS=$(cat $bt/seamless 2>/dev/null)
+	if [ "$SEAMLESS" = 1 ]; then
+		echo 0x81 > $bt/stage 2>/dev/null
+		echo 1 > $bt/release 2>/dev/null ||
+			echo "[3ds-wifi] the ARM9 did not hand over the SD card" > /dev/console
+	fi
 	# the SD controller probes asynchronously; give it a few seconds
 	i=0
 	while [ ! -b /dev/mmcblk0p1 ] && [ ! -b /dev/mmcblk0 ] && [ $i -lt 50 ]; do
@@ -105,6 +115,12 @@ start() {
 	echo "$dir" > $SDL/logs/latest.txt
 	[ -n "$AGB_CLEANUP_MSG" ] && printf '%s' "$AGB_CLEANUP_MSG" > "$dir/agb_cleanup.log"
 	[ -f "$SDL/boot_trace.txt" ] && tr -s ' ' < "$SDL/boot_trace.txt" > "$dir/boot_trace.txt" 2>/dev/null
+	{
+		echo "boot=$([ "$SEAMLESS" = 1 ] && echo seamless || echo chainload)"
+		echo "kstage=$(cat $bt/stage 2>/dev/null)"
+		echo "cpus_online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
+		echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
+	} > "$dir/boot_info.txt" 2>/dev/null
 	# Clear the loader's green boot-handoff notification LED if MCU LED driver is bound.
 	for led in /sys/class/leds/*mcu*led*/brightness /sys/class/leds/*3dsmcu*/brightness; do
 		[ -w "$led" ] && echo 0 > "$led" 2>/dev/null

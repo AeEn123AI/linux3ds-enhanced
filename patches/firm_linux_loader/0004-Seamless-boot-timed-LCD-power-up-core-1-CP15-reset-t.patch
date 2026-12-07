@@ -1,0 +1,481 @@
+From 3d35946844ad00f15a232f45bb185661017d1e5c Mon Sep 17 00:00:00 2001
+From: AeEn123AI <alfiesfuntime@gmail.com>
+Date: Mon, 7 Dec 2026 01:04:12 +0000
+Subject: [PATCH] Seamless boot: timed LCD power-up, core 1 CP15 reset, trace
+ until userspace
+
+Hardware test of the seamless (HOME Menu) boot showed a black top screen
+and noise on the bottom one. The ARM11 released the LCD controller reset,
+enabled the H/V sync and dropped the forced-black fill long before the
+ARM9 initialised the panels over I2C. Do it in open_agb_firm's LCD_init()
+order instead: the ARM11 keeps the LCDs in reset with the sync off and the
+output black, the ARM9 power-cycles the panels and then runs the timed
+sequence through a small diag-block handshake (release, I2C init + MCU
+power on within 4 frames, backlights, unblank). Chainload boots keep the
+old order.
+
+Core 1 failed to come online on seamless boots. It comes out of Horizon's
+park loop rather than the boot ROM; if its MMU or D-cache is still on it
+polls a stale cached entry word, so reset CP15 first in that case, SEV
+after the wake-up SGI, and record its progress in the diag block.
+
+The ARM9 watcher now keeps recording until userspace asks for the SD card
+(kernel stage 0x60 is set from /sys/module/boottrace/parameters/release),
+shows userspace stages on the LED, follows the kernel's ring size (24 KiB)
+and fills up to 56 trace sectors. The trace line gains lcds/fbo/rs/c1.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arm11/source/smp.c    | 95 +++++++++++++++++++++++++++++++++++++++--
+ arm11/source/start.S  | 39 ++++++++++++++++-
+ arm9/source/main.c    | 98 ++++++++++++++++++++++++++++++++++++++++---
+ common/linux_config.h | 44 ++++++++++++++++---
+ 4 files changed, 260 insertions(+), 16 deletions(-)
+
+diff --git a/arm11/source/smp.c b/arm11/source/smp.c
+index b2fa813..5626162 100644
+--- a/arm11/source/smp.c
++++ b/arm11/source/smp.c
+@@ -9,7 +9,11 @@
+ #define L2C_CACHE_SYNC_REG (*(volatile uint32_t *)0x17E10730)
+ #define L2C_CLEAN_WAY_REG  (*(volatile uint32_t *)0x17E107BC)
+ #define PDN_GPU_CNT_REG    (*(volatile uint32_t *)0x10141200)
+-#define LCD_ABL_MODE_REG   (*(volatile uint32_t *)0x1020200C)
++#define LCD_PARALLAX_REG   (*(volatile uint32_t *)0x10202000)
++#define LCD_ABL_MODE_REG   (*(volatile uint32_t *)0x1020200C) /* signal_cnt */
++#define LCD_SIGNAL_DIS     0x00010001u /* bit 0 top, bit 16 bottom H/V sync off */
++#define LCD_TOP_ABL_CNT    (*(volatile uint32_t *)0x10202200)
++#define LCD_BOT_ABL_CNT    (*(volatile uint32_t *)0x10202A00)
+ #define LCD_ENABLE_REG     (*(volatile uint32_t *)0x10202014)
+ #define LCD_TOP_FILL_REG   (*(volatile uint32_t *)0x10202204)
+ #define LCD_TOP_BL_REG     (*(volatile uint32_t *)0x10202240)
+@@ -88,6 +92,14 @@ void a11_diag_init(void)
+ 	d->watch_ms = 0;
+ 	d->watch_dumps = 0;
+ 	d->kpanic = 0;
++	d->lcd_cmd = 0;
++	d->lcd_ack = 0;
++	d->lcd_steps = 0;
++	d->c1_sctlr = 0;
++	d->c1_state = 0;
++	d->pdc0_fb_out = 0;
++	d->pdc1_fb_out = 0;
++	d->lcd_rst_sig_out = 0;
+ 	dsb();
+ 
+ 	if (is_seamless()) {
+@@ -320,8 +332,22 @@ void a11_init_pdc_if_needed(void)
+ 		LCD_TOP_FILL_REG = 0x01000000u;
+ 		LCD_BOT_FILL_REG = 0x01000000u;
+ 
+-		LCD_ENABLE_REG = 0x00000001u;
+-		LCD_ABL_MODE_REG &= 0xFFFEFFFEu;
++		if (is_seamless()) {
++			/* Horizon tore the LCDs down for the firmlaunch. Keep
++			 * the LCD controllers in reset with the H/V sync off and
++			 * the output forced black until the ARM9 runs the timed
++			 * panel power-up (a11_lcd_service, as in open_agb_firm
++			 * LCD_init()); releasing them here, long before the I2C
++			 * init, leaves the panels unsynced (noise). */
++			LCD_ENABLE_REG = 0x00000000u;
++			LCD_ABL_MODE_REG |= LCD_SIGNAL_DIS;
++			LCD_PARALLAX_REG = 0;
++			LCD_TOP_ABL_CNT = 0;	/* ABL off: steady PWM */
++			LCD_BOT_ABL_CNT = 0;
++		} else {
++			LCD_ENABLE_REG = 0x00000001u;
++			LCD_ABL_MODE_REG &= 0xFFFEFFFEu;
++		}
+ 		LCD_TOP_BL_REG = top_bl;
+ 		LCD_BOT_BL_REG = bot_bl;
+ 		LCD_TOP_PWM_REG = 0x1023Eu;
+@@ -394,7 +420,70 @@ void a11_init_pdc_if_needed(void)
+ 
+ void a11_clear_lcd_fill(void)
+ {
++	/* Seamless: the forced-black fill stays until a11_lcd_service. */
++	if (is_seamless())
++		return;
+ 	LCD_TOP_FILL_REG = 0x00000000u;
+ 	LCD_BOT_FILL_REG = 0x00000000u;
+ 	dsb();
+ }
++
++static void lcd_release(void)
++{
++	LCD_ENABLE_REG = 0x00000001u;		/* LCD controllers out of reset */
++	LCD_ABL_MODE_REG &= ~LCD_SIGNAL_DIS;	/* route H/V sync to both LCDs */
++	dsb();
++}
++
++static void lcd_unblank(void)
++{
++	LCD_TOP_FILL_REG = 0x00000000u;
++	LCD_BOT_FILL_REG = 0x00000000u;
++	dsb();
++}
++
++/*
++ * Seamless boots only, called by start.S right after SYNC_FB_RDY: run the
++ * ARM11 half of the LCD power-up while the ARM9 drives the I2C/MCU half
++ * (arm9 power_on_screens_seamless). If the ARM9 never asks (old loader
++ * build, I2C stuck), release and unblank anyway after a few seconds so the
++ * kernel at least gets a scanning display.
++ */
++void a11_lcd_service(void)
++{
++	volatile struct fll_boot_diag *d = diag_ptr();
++	uint32_t idle = 0;
++
++	if (!is_seamless())
++		return;
++
++	d->pdc0_fb_out = PDC0_FB_REG;
++	d->pdc1_fb_out = PDC1_FB_REG;
++	dsb();
++
++	while (1) {
++		uint32_t cmd = d->lcd_cmd;
++
++		if (cmd != 0 && cmd != d->lcd_ack) {
++			if (cmd == LCMD_RELEASE)
++				lcd_release();
++			else if (cmd == LCMD_UNBLANK)
++				lcd_unblank();
++			d->lcd_ack = cmd;
++			dsb();
++			idle = 0;
++			if (cmd == LCMD_DONE)
++				break;
++			continue;
++		}
++		if (++idle > 60000000u) {	/* several seconds */
++			lcd_release();
++			lcd_unblank();
++			d->lcd_steps |= LSTEP_A11_TIMEOUT;
++			break;
++		}
++	}
++	d->lcd_rst_sig_out = (LCD_ENABLE_REG & 0xFFu) |
++			     ((LCD_ABL_MODE_REG & 0x00FFFFFFu) << 8);
++	dsb();
++}
+diff --git a/arm11/source/start.S b/arm11/source/start.S
+index 5433d6d..3734398 100644
+--- a/arm11/source/start.S
++++ b/arm11/source/start.S
+@@ -127,6 +127,14 @@ _start:
+ 	ldr r4, =((2 << 16) | 1)
+ 	str r4, [r3]
+ 
++	@ linux3ds-enhanced: Horizon may park core 1 in WFE (with IRQs masked
++	@ the SGI alone does not wake it). Seamless boots only.
++	ldr r0, =DIAG_SEAMLESS_ADDR
++	ldr r0, [r0]
++	cmp r0, #1
++	mcreq p15, 0, r0, c7, c10, 4	@ DSB
++	seveq
++
+ 	mov r0, #8
+ 	bl a11_set_stage
+ 
+@@ -227,6 +235,10 @@ _start:
+ 	mov r0, #0
+ 	mcr p15, 0, r0, c7, c10, 4
+ 
++	@ linux3ds-enhanced: seamless boots power the LCDs up together with the
++	@ ARM9 now (no-op on chainload boots).
++	bl a11_lcd_service
++
+ 	@@@@@ Jump to the kernel @@@@@
+ 	
+ 	@ Wait until ARM9 tells Linux address...
+@@ -259,6 +271,25 @@ wait_arm9:
+ 	bx lr
+ 
+ smp_start:
++	@ linux3ds-enhanced: on a seamless boot core 1 comes out of Horizon's
++	@ firmlaunch park loop, not the boot ROM. If it still has its MMU or
++	@ D-cache on, it would poll a stale cached copy of its entry word below
++	@ forever ("CPU1: failed to come online"), so reset CP15 first. Chainload
++	@ boots arrive here with both off and skip this. Leave breadcrumbs.
++	mrc p15, 0, r4, c1, c0, 0
++	mov r5, #0
++	tst r4, #0x5		@ SCTLR.M | SCTLR.C
++	beq 1f
++	bl a11_cp15_reset	@ clobbers r0, r1 only
++	mov r5, #C1_CP15_RESET
++1:
++	ldr r1, =DIAG_ADDR
++	str r4, [r1, #0xA4]	@ c1_sctlr
++	ldr r2, =C1_ENTERED
++	orr r2, r2, r5
++	str r2, [r1, #0xA8]	@ c1_state
++	mcr p15, 0, r5, c7, c10, 4	@ DSB (r5 value is ignored)
++
+ 	@ Get the CPUID
+ 	mrc p15, 0, r0, c0, c0, 5
+ 	ands r0, r0, #3
+@@ -267,7 +298,8 @@ smp_start:
+ .global smp_boot
+ .align 4
+ smp_boot:
+-	@ r0 is the current CPU ID
++	@ r0 is the current CPU ID (kept in r6: a11_cp15_reset clobbers r0)
++	mov r6, r0
+ 	ldr r1, =SYNC_ADDR
+ 	add r1, r1, r0, lsl #2
+ 
+@@ -289,6 +321,11 @@ smp_boot:
+ 	str r2, [r1, #0x78]
+ 	mov r12, r4
+ 1:
++	cmp r6, #1		@ core 1: record that it got Linux's entry
++	ldreq r1, =DIAG_ADDR
++	ldreq r2, [r1, #0xA8]
++	orreq r2, r2, #C1_JUMPED
++	streq r2, [r1, #0xA8]
+ 	bx r12
+ .type smp_boot, STT_FUNC
+ .size smp_boot, . - smp_boot
+diff --git a/arm9/source/main.c b/arm9/source/main.c
+index b01703f..9d81c1f 100644
+--- a/arm9/source/main.c
++++ b/arm9/source/main.c
+@@ -61,6 +61,73 @@ static void power_on_screens(void)
+ 	wait_ms(5);
+ }
+ 
++static bool lcd_cmd(volatile struct fll_boot_diag *d, u32 cmd)
++{
++	d->lcd_cmd = cmd;
++	flushCaches();
++	for (u32 i = 0; i < 200u; i++) {	/* 200 ms */
++		if (d->lcd_ack == cmd)
++			return true;
++		wait_ms(1);
++	}
++	return false;
++}
++
++/*
++ * Seamless (HOME Menu) boots: Horizon powered the LCDs down for the
++ * firmlaunch. Same order as open_agb_firm's LCD_init(): with the output
++ * still forced black, take the LCD controllers out of reset and enable the
++ * H/V sync (ARM11), give them 10 ms, init both panel controllers over I2C
++ * and power the panels on (MCU), all well within 4 frames; then backlights,
++ * then unblank (ARM11). The ARM11 already programmed the display
++ * controllers, which the LCDs need running before init.
++ */
++static void power_on_screens_seamless(void)
++{
++	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
++	u32 steps = 0;
++	bool ok;
++
++	/* Start from a known state: backlights off, then panel power off. */
++	i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x14);
++	wait_ms(10);
++	i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x01);
++	wait_ms(50);
++	steps |= LSTEP_PWR_CYCLE;
++
++	if (lcd_cmd(d, LCMD_RELEASE))
++		steps |= LSTEP_RELEASED;
++	wait_ms(10);
++
++	/* -- timing critical: done well within 4 frames (~67 ms) -- */
++	ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0xFE, 0xAA);	/* reset status: none */
++	ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x60, 0x00) && ok;	/* clear error flag */
++	ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x01, 0x10) && ok;	/* power on */
++	if (ok)
++		steps |= LSTEP_I2C_TOP;
++	ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0xFE, 0xAA);
++	ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x60, 0x00) && ok;
++	ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x01, 0x10) && ok;
++	if (ok)
++		steps |= LSTEP_I2C_BOT;
++	if (i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x02))		/* LCD power on */
++		steps |= LSTEP_LCD_ON;
++	/* -- end of timing critical block -- */
++	wait_ms(50);
++
++	/* Backlight PWM is already enabled (ARM11), so the PMIC open-circuit
++	 * protection does not trip when the backlights come on. */
++	if (i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x28))
++		steps |= LSTEP_BL_ON;
++	wait_ms(150);
++
++	if (lcd_cmd(d, LCMD_UNBLANK))
++		steps |= LSTEP_UNBLANKED;
++	d->lcd_steps |= steps;
++	(void)lcd_cmd(d, LCMD_DONE);
++	flushCaches();
++}
++
+ static void write_trace_stage(const char *stage, int argc, bool a11_ok)
+ {
+ 	const volatile struct fll_boot_diag *d =
+@@ -73,7 +140,8 @@ static void write_trace_stage(const char *stage, int argc, bool a11_ok)
+ 			 "c23=%lX soc=%lX->%lX lgr=%lX cpu=%lX l2c=%lX "
+ 			 "gic=%lX/%lX/%lX gpu=%lX lcd=%lX fill=%lX/%lX scr=%lu "
+ 			 "sctlr=%lX actlr=%lX ttbcr=%lX ttbr0=%lX dacr=%lX cpsr=%lX "
+-			 "gn3=%lX pdc=%lX/%lX fmt=%lX fb=%lX/%lX twd=%lX/%lX fix=%lX\n",
++			 "gn3=%lX pdc=%lX/%lX fmt=%lX fb=%lX/%lX twd=%lX/%lX fix=%lX "
++			 "lcds=%lX fbo=%lX/%lX rs=%lX c1=%lX/%lX\n",
+ 			 stage, seamless ? "seamless" : "chainload",
+ 			 argc, a11_ok ? 1 : 0,
+ 			 (unsigned long)d->a11_stage,
+@@ -106,7 +174,13 @@ static void write_trace_stage(const char *stage, int argc, bool a11_ok)
+ 			 (unsigned long)d->pdc1_fb_in,
+ 			 (unsigned long)d->mpcore_timer_in,
+ 			 (unsigned long)d->mpcore_wdt_in,
+-			 (unsigned long)d->fixups);
++			 (unsigned long)d->fixups,
++			 (unsigned long)d->lcd_steps,
++			 (unsigned long)d->pdc0_fb_out,
++			 (unsigned long)d->pdc1_fb_out,
++			 (unsigned long)d->lcd_rst_sig_out,
++			 (unsigned long)d->c1_state,
++			 (unsigned long)d->c1_sctlr);
+ 	} else {
+ 		snprintf(buf, sizeof(buf),
+ 			 "stage=%s mode=%s argc=%d a11_ok=%d diag_magic=%08lX sync=%08lX\n",
+@@ -147,8 +221,13 @@ static void watch_led(u32 st)
+ 	case KSTAGE_INIT_EARLY:
+ 	case KSTAGE_INIT_IRQ:     mcu_set_led(96, 40, 0); break;  /* orange */
+ 	case KSTAGE_INIT_MACHINE: mcu_set_led(0, 40, 96); break;  /* sky */
++	case KSTAGE_INIT_LATE:    mcu_set_led(96, 0, 40); break;  /* pink */
+ 	case KSTAGE_SD_HANDOFF:   mcu_set_led(0, 96, 40); break;  /* mint */
+-	default: break;
++	default:
++		/* userspace (/init, S05sd ...): bright white-blue */
++		if ((st & 0xFFu) >= KSTAGE_USERSPACE && (st & 0xFFu) <= 0xEFu)
++			mcu_set_led(40, 60, 128);
++		break;
+ 	}
+ }
+ 
+@@ -165,7 +244,9 @@ static void watch_dump(u32 ms, bool final)
+ 	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
+ 	const volatile u32 *rh = (const volatile u32 *)KRING_ADDR;
+ 	const volatile char *rd = (const volatile char *)(KRING_ADDR + KRING_HDR);
+-	const u32 dsz = KRING_SIZE - KRING_HDR;
++	const u32 rsz = (rh[0] == KRING_MAGIC && rh[2] >= 0x1000u &&
++			 rh[2] <= KRING_SIZE) ? rh[2] : 0x4000u;
++	const u32 dsz = rsz - KRING_HDR;
+ 	const u32 per = 512u - 14u - 1u;
+ 	u32 nslots = TraceSlots() > TRACE_SLOT_RING ? TraceSlots() - TRACE_SLOT_RING : 0;
+ 	u32 total = (rh[0] == KRING_MAGIC) ? rh[1] : 0;
+@@ -232,7 +313,10 @@ void watch_and_handoff(void)
+ 			last_total = total;
+ 			last_dump = ms;
+ 		}
+-		if ((st & 0xFFu) >= KSTAGE_SD_HANDOFF || (st & KSTAGE_PANIC_FLAG))
++		/* Keep the card (and keep recording) until userspace asks for
++		 * it: the kernel sets SD_HANDOFF from
++		 * /sys/module/boottrace/parameters/release (S05sd). */
++		if ((st & 0xFFu) == KSTAGE_SD_HANDOFF || (st & KSTAGE_PANIC_FLAG))
+ 			break;
+ 		wait_ms(5);
+ 		ms += 5;
+@@ -319,7 +403,9 @@ int main(int argc, char *argv[])
+ 		wait_ms(1);
+ 	}
+ 
+-	if (is_firmlaunch || (d->magic == DIAG_MAGIC && d->did_screen_init))
++	if (is_firmlaunch && d->magic == DIAG_MAGIC && d->seamless == 1 && a11_ok)
++		power_on_screens_seamless();
++	else if (is_firmlaunch || (d->magic == DIAG_MAGIC && d->did_screen_init))
+ 		power_on_screens();
+ 
+ 	if (a11_ok)
+diff --git a/common/linux_config.h b/common/linux_config.h
+index 79b6217..1a46098 100644
+--- a/common/linux_config.h
++++ b/common/linux_config.h
+@@ -20,11 +20,11 @@
+  * compat marker was found right after our ARM11 image (seamless boot). */
+ #define DIAG_SEAMLESS_ADDR (DIAG_ADDR + 0xFC)
+ 
+-/* Kernel printk ring (16 KiB) in AXI WRAM, written by the kernel's
++/* Kernel printk ring (24 KiB) in AXI WRAM, written by the kernel's
+  * "l3dsring" console, read by the ARM9 loader watcher. Layout:
+  * +0 magic "L3KR", +4 total bytes ever written, +8 size, +16 data. */
+ #define KRING_ADDR       (0x1FFF8000)
+-#define KRING_SIZE       (0x4000)
++#define KRING_SIZE       (0x6000) /* max; the kernel stores its size at +8 */
+ #define KRING_MAGIC      (0x524B334C) /* "L3KR" */
+ #define KRING_HDR        (16)
+ 
+@@ -37,10 +37,10 @@
+ #define KSTAGE_INIT_EARLY    0x30 /* end of setup_arch, ring console up */
+ #define KSTAGE_INIT_IRQ      0x38
+ #define KSTAGE_INIT_MACHINE  0x50 /* arch_initcall: init_machine */
+-#define KSTAGE_SD_HANDOFF    0x60 /* SD host probe waits for ARM9 ack */
++#define KSTAGE_SD_HANDOFF    0x60 /* userspace asked for the SD card: finish */
+ #define KSTAGE_SD_GO         0x61 /* ARM9 acked, kernel owns the SD card */
+ #define KSTAGE_INIT_LATE     0x70 /* late_initcall */
+-#define KSTAGE_USERSPACE     0x80 /* about to exec /init */
++#define KSTAGE_USERSPACE     0x80 /* /init started; 0x80..0xEF userspace steps */
+ #define KSTAGE_PANIC_FLAG    0x80000000u
+ 
+ /* diag->watch (ARM9 post-handoff SD watcher state) */
+@@ -90,12 +90,44 @@ struct fll_boot_diag {
+ 	uint32_t watch_ms;         /* ARM9 watcher time when it stopped */
+ 	uint32_t watch_dumps;      /* 0x90 */
+ 	uint32_t kpanic;
+-	uint32_t reserved[25];
++	uint32_t lcd_cmd;          /* 0x98 ARM9 -> ARM11 seamless LCD step (LCMD_*) */
++	uint32_t lcd_ack;          /* ARM11 echoes lcd_cmd when done */
++	uint32_t lcd_steps;        /* 0xA0 seamless LCD power-up steps (LSTEP_*) */
++	uint32_t c1_sctlr;         /* core 1 SCTLR when it reached our code */
++	uint32_t c1_state;         /* 0xA8 C1_* core 1 progress */
++	uint32_t pdc0_fb_out;      /* PDC framebuffer A0 after loader setup */
++	uint32_t pdc1_fb_out;      /* 0xB0 */
++	uint32_t lcd_rst_sig_out;  /* LCD rst | signal_cnt << 8 after setup */
++	uint32_t reserved[17];
+ 	uint32_t seamless;         /* 0xFC, see DIAG_SEAMLESS_ADDR */
+ };
+ _Static_assert(sizeof(struct fll_boot_diag) == 0x100, "diag size");
+ #endif
+ 
++/* Seamless LCD bring-up handshake (diag->lcd_cmd / lcd_ack). The ARM11
++ * owns the LCD/PDC registers, the ARM9 the I2C panel/MCU power sequence,
++ * which open_agb_firm documents as timing critical: release the LCD reset
++ * and the sync signals with the output forced black, init the panels and
++ * power them on within 4 frames, light the backlights, then unblank. */
++#define LCMD_RELEASE     0x4C435231 /* "LCR1" LCD reset off + H/V sync on */
++#define LCMD_UNBLANK     0x4C435532 /* "LCU2" drop forced-black fill */
++#define LCMD_DONE        0x4C434433 /* "LCD3" ARM11 leaves the LCD loop */
++
++/* diag->lcd_steps */
++#define LSTEP_PWR_CYCLE  (1u << 0)  /* MCU backlights + LCD power off */
++#define LSTEP_RELEASED   (1u << 1)  /* ARM11 acked LCMD_RELEASE */
++#define LSTEP_I2C_TOP    (1u << 2)  /* top LCD controller I2C init ok */
++#define LSTEP_I2C_BOT    (1u << 3)  /* bottom LCD controller I2C init ok */
++#define LSTEP_LCD_ON     (1u << 4)  /* MCU LCD power on written */
++#define LSTEP_BL_ON      (1u << 5)  /* MCU backlights on written */
++#define LSTEP_UNBLANKED  (1u << 6)  /* ARM11 acked LCMD_UNBLANK */
++#define LSTEP_A11_TIMEOUT (1u << 7) /* ARM11 gave up waiting, unblanked alone */
++
++/* diag->c1_state */
++#define C1_ENTERED       0xC1000001 /* core 1 reached smp_start */
++#define C1_CP15_RESET    0x00000100 /* ... and had MMU/D-cache on (reset) */
++#define C1_JUMPED        0x00010000 /* core 1 got Linux's entry and jumped */
++
+ /* Seamless fixup bits (diag->fixups) */
+ #define FIX_CP15_CORE0   (1u << 0)
+ #define FIX_PDC_FORCED   (1u << 1)
+@@ -110,7 +142,7 @@ _Static_assert(sizeof(struct fll_boot_diag) == 0x100, "diag size");
+ #define TRACE_SLOT_CHAINLOAD 2
+ #define TRACE_SLOT_WATCH     3
+ #define TRACE_SLOT_RING      4
+-#define TRACE_MAX_SECTORS    40
++#define TRACE_MAX_SECTORS    56
+ 
+ #define LINUXIMAGE_FILENAME  "linux/zImage"
+ #define INITRAMFS_FILENAME   "linux/initramfs.cpio.gz"
+-- 
+2.39.5
+

@@ -1,0 +1,491 @@
+From 906e122041d96fa6fcec6d7ffdb7fc12236fcc87 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <alfiesfuntime@gmail.com>
+Date: Mon, 7 Dec 2026 01:52:32 +0000
+Subject: [PATCH] nintendo3ds: seamless boot: trace until userspace, LCD/PDC
+ check
+
+Hardware test of a seamless (HOME Menu) boot ended with a black top
+screen, noise on the bottom one and no log after ~1.6 s, because the ARM9
+watcher stopped as soon as the SD host probed.
+
+- Defer the SD host probe (instead of blocking in it) while the ARM9 owns
+  the card, and keep full-loglevel logging into the AXI WRAM ring (now
+  24 KiB) until userspace asks for the card through
+  /sys/module/boottrace/parameters/release; then attach the SD host.
+- Let userspace leave breadcrumbs (stage 0x80..0xEF) in the diag block
+  via /sys/module/boottrace/parameters/stage; "seamless" tells scripts
+  which boot path ran.
+- Log the LCD/PDC registers at init_machine on every boot (read only on
+  chainload boots, for comparison). On seamless boots point both display
+  controllers at the simple-framebuffer addresses with the DT formats,
+  make sure they scan out with backlight PWM on, and drop a forced-black
+  fill; log the state again. Also print the loader's LCD power-up steps
+  and core 1 breadcrumbs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arch/arm/mach-ctr/boottrace.c               | 292 ++++++++++++++++++--
+ arch/arm/mach-ctr/boottrace.h               |   2 +
+ arch/arm/mach-ctr/main_ctr.c                |   1 +
+ include/linux/platform_data/ctr-boottrace.h |   8 +-
+ 4 files changed, 276 insertions(+), 27 deletions(-)
+
+diff --git a/arch/arm/mach-ctr/boottrace.c b/arch/arm/mach-ctr/boottrace.c
+index f19994bc6e..4b9132c0f3 100644
+--- a/arch/arm/mach-ctr/boottrace.c
++++ b/arch/arm/mach-ctr/boottrace.c
+@@ -2,10 +2,20 @@
+ /*
+  * Nintendo 3DS seamless-boot breadcrumbs (linux3ds-enhanced).
+  *
+- * See include/linux/platform_data/ctr-boottrace.h. Everything here is a
+- * no-op unless firm_linux_loader's ARM9 watcher is active, which it only is
+- * on seamless (HOME Menu / AGB_FIRM firmlaunch) boots, so Luma chainloader
+- * boots behave exactly as before.
++ * See include/linux/platform_data/ctr-boottrace.h. Everything that changes
++ * behaviour is a no-op unless firm_linux_loader's ARM9 watcher is active,
++ * which it only is on seamless (HOME Menu / AGB_FIRM firmlaunch) boots, so
++ * Luma chainloader boots behave as before (they only get one read-only
++ * LCD/PDC register dump in the log).
++ *
++ * Seamless flow:
++ *   - printk is mirrored into a 24 KiB AXI WRAM ring at full loglevel; the
++ *     ARM9 watcher copies it to /linux/boot_trace.txt while it owns the card;
++ *   - the SD host (controller 3) defers its probe while the ARM9 owns the card;
++ *   - /init writes userspace stages to /sys/module/boottrace/parameters/stage
++ *     (recorded on the SD card by the ARM9, and shown on the LED);
++ *   - S05sd writes 1 to .../release: the ARM9 saves the final trace and lets
++ *     go of the card, then the SD host is probed.
+  */
+ #include <linux/console.h>
+ #include <linux/delay.h>
+@@ -13,9 +23,11 @@
+ #include <linux/init.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/moduleparam.h>
+ #include <linux/notifier.h>
+ #include <linux/panic_notifier.h>
+ #include <linux/printk.h>
++#include <linux/workqueue.h>
+ #include <linux/platform_data/ctr-boottrace.h>
+ 
+ #include <asm/mach/map.h>
+@@ -27,24 +39,60 @@
+ #define BT_SIZE		0x8000UL
+ #define BT_VIRT		0xFEC00000UL
+ #define RING_OFF	0x0
+-#define RING_SIZE	0x4000
++#define RING_SIZE	CTR_BT_RING_SIZE
+ #define RING_HDR	16
+ #define RING_MAGIC	0x524B334C	/* "L3KR" */
+ #define DIAG_OFF	(CTR_BT_DIAG_PHYS - BT_PHYS)
+ 
+ /* diag block offsets (see firm_linux_loader common/linux_config.h) */
+ #define D_MAGIC		0x00
++#define D_FIXUPS	0x78
+ #define D_KSTAGE	0x80
+ #define D_KHIST		0x84
+ #define D_WATCH		0x88
+ #define D_KPANIC	0x94
++#define D_LCD_STEPS	0xA0
++#define D_C1_SCTLR	0xA4
++#define D_C1_STATE	0xA8
+ #define WATCH_ACTIVE	0x57415443
+ #define WATCH_DONE	0x444F4E45
+ #define KSTAGE_PANIC	0x80000000u
+ 
++/* LCD / PDC (GPU display controller) registers */
++#define LCD_PHYS	0x10202000UL
++#define PDC0_PHYS	0x10400400UL
++#define PDC1_PHYS	0x10400500UL
++#define PDC_FB_A0	0x68
++#define PDC_FB_A1	0x6C
++#define PDC_FMT		0x70
++#define PDC_CNT		0x74
++#define PDC_SEL		0x78
++#define PDC_STRIDE	0x90
++#define PDC_DIM		0x5C
++#define PDC_HCOUNT	0x50
++#define PDC_VCOUNT	0x54
++#define LCD_SIGNAL	0x00C
++#define LCD_RST		0x014
++#define LCD_ABL0	0x200
++#define LCD_ABL1	0xA00
++#define ABL_FILL	0x04
++#define ABL_BL_DUTY	0x40
++#define ABL_BL_PWM	0x44
++
++/* Linux framebuffers (must match the simple-framebuffer DT nodes) */
++#define TOP_FB		0x18000000u
++#define TOP_FMT		0x00080302u	/* RGB565, 800x240 wide mode */
++#define TOP_STRIDE	0x1E0u
++#define BOT_FB		0x18100000u
++#define BOT_FMT		0x00080301u	/* RGB8 (as Luma3DS sets it) */
++#define BOT_STRIDE	0x2D0u
++#define BOT_DIM		0x00F00140u	/* 240 x 320 */
++
+ static void __iomem *bt_base;
+ static bool bt_watch;		/* ARM9 watcher active (seamless boot) */
+ static int bt_saved_loglevel = -1;
++static struct device *bt_sd_dev;	/* SD host waiting for the card */
++static DEFINE_MUTEX(bt_release_lock);
+ 
+ static struct map_desc ctr_bt_io_desc __initdata = {
+ 	.virtual	= BT_VIRT,
+@@ -58,11 +106,16 @@ static inline void __iomem *diag(unsigned int off)
+ 	return bt_base + DIAG_OFF + off;
+ }
+ 
++static bool bt_diag_ok(void)
++{
++	return bt_base && readl(diag(D_MAGIC)) == CTR_BT_DIAG_MAGIC;
++}
++
+ void ctr_boottrace_stage(unsigned int stage)
+ {
+ 	u32 hist;
+ 
+-	if (!bt_base || readl(diag(D_MAGIC)) != CTR_BT_DIAG_MAGIC)
++	if (!bt_diag_ok())
+ 		return;
+ 	hist = readl(diag(D_KHIST));
+ 	writel((hist << 8) | (stage & 0xFF), diag(D_KHIST));
+@@ -99,7 +152,7 @@ static struct console ctr_ring_console = {
+ 
+ static int ctr_bt_panic(struct notifier_block *nb, unsigned long ev, void *p)
+ {
+-	if (bt_base && readl(diag(D_MAGIC)) == CTR_BT_DIAG_MAGIC) {
++	if (bt_diag_ok()) {
+ 		writel(1, diag(D_KPANIC));
+ 		writel(readl(diag(D_KSTAGE)) | KSTAGE_PANIC, diag(D_KSTAGE));
+ 	}
+@@ -122,7 +175,7 @@ void __init ctr_boottrace_init_early(void)
+ {
+ 	void __iomem *ring;
+ 
+-	if (!bt_base || readl(diag(D_MAGIC)) != CTR_BT_DIAG_MAGIC)
++	if (!bt_diag_ok())
+ 		return;
+ 	bt_watch = readl(diag(D_WATCH)) == WATCH_ACTIVE;
+ 	if (!bt_watch)
+@@ -134,8 +187,10 @@ void __init ctr_boottrace_init_early(void)
+ 	writel(0, ring + 12);
+ 	writel(RING_MAGIC, ring);
+ 
+-	/* The SD trace is the only log we get if the kernel dies before the
+-	 * SD card is up, so print everything into it until then. */
++	/* The SD trace is the only log we get if the kernel dies before
++	 * userspace has the SD card, so print everything until then. This
++	 * also puts the kernel log on the top screen (fbcon), which tells us
++	 * at a glance whether the display path works. */
+ 	bt_saved_loglevel = console_loglevel;
+ 	console_loglevel = CONSOLE_LOGLEVEL_MOTORMOUTH;
+ 	register_console(&ctr_ring_console);
+@@ -144,39 +199,228 @@ void __init ctr_boottrace_init_early(void)
+ 	ctr_boottrace_stage(CTR_KSTAGE_INIT_EARLY);
+ }
+ 
++/* ---- LCD / PDC ------------------------------------------------------- */
++
++static void ctr_lcd_dump(const char *tag, void __iomem *lcd,
++			 void __iomem *p0, void __iomem *p1)
++{
++	u32 v0 = readl(p0 + PDC_VCOUNT), v1 = readl(p1 + PDC_VCOUNT);
++
++	udelay(500);
++	pr_info("ctr-lcd %s: pdc0 cnt=%x fmt=%x fb=%08x/%08x sel=%x str=%x dim=%x vc=%u->%u\n",
++		tag, readl(p0 + PDC_CNT), readl(p0 + PDC_FMT),
++		readl(p0 + PDC_FB_A0), readl(p0 + PDC_FB_A1),
++		readl(p0 + PDC_SEL), readl(p0 + PDC_STRIDE),
++		readl(p0 + PDC_DIM), v0, readl(p0 + PDC_VCOUNT));
++	pr_info("ctr-lcd %s: pdc1 cnt=%x fmt=%x fb=%08x/%08x sel=%x str=%x dim=%x vc=%u->%u\n",
++		tag, readl(p1 + PDC_CNT), readl(p1 + PDC_FMT),
++		readl(p1 + PDC_FB_A0), readl(p1 + PDC_FB_A1),
++		readl(p1 + PDC_SEL), readl(p1 + PDC_STRIDE),
++		readl(p1 + PDC_DIM), v1, readl(p1 + PDC_VCOUNT));
++	pr_info("ctr-lcd %s: lcd rst=%x sig=%x fill=%x/%x bl=%x/%x pwm=%x/%x\n",
++		tag, readl(lcd + LCD_RST), readl(lcd + LCD_SIGNAL),
++		readl(lcd + LCD_ABL0 + ABL_FILL), readl(lcd + LCD_ABL1 + ABL_FILL),
++		readl(lcd + LCD_ABL0 + ABL_BL_DUTY), readl(lcd + LCD_ABL1 + ABL_BL_DUTY),
++		readl(lcd + LCD_ABL0 + ABL_BL_PWM), readl(lcd + LCD_ABL1 + ABL_BL_PWM));
++}
++
++/*
++ * Called from init_machine after the bottom-screen setup. Always logs the
++ * LCD/PDC state (read only). On seamless boots it also points both display
++ * controllers at the Linux framebuffers with the formats the DT describes,
++ * makes sure they scan out, and drops a forced-black fill the loader may
++ * have left. The panel power-up itself (I2C + MCU) is the loader's job.
++ */
++void __init ctr_boottrace_lcd(void)
++{
++	void __iomem *lcd, *p0, *p1;
++
++	if (!bt_diag_ok())
++		return;
++	if (bt_watch)
++		pr_info("ctr-boottrace: loader fixups=%x lcd_steps=%x core1 sctlr=%x state=%x\n",
++			readl(diag(D_FIXUPS)), readl(diag(D_LCD_STEPS)),
++			readl(diag(D_C1_SCTLR)), readl(diag(D_C1_STATE)));
++
++	lcd = ioremap(LCD_PHYS, 0x1000);
++	p0 = ioremap(PDC0_PHYS, 0x100);
++	p1 = ioremap(PDC1_PHYS, 0x100);
++	if (!lcd || !p0 || !p1)
++		goto out;
++
++	ctr_lcd_dump(bt_watch ? "seamless-in" : "chainload", lcd, p0, p1);
++	if (!bt_watch)
++		goto out;
++
++	writel(TOP_FB, p0 + PDC_FB_A0);
++	writel(TOP_FB, p0 + PDC_FB_A1);
++	writel(TOP_FMT, p0 + PDC_FMT);
++	writel(TOP_STRIDE, p0 + PDC_STRIDE);
++	writel(0, p0 + PDC_SEL);
++
++	writel(BOT_FB, p1 + PDC_FB_A0);
++	writel(BOT_FB, p1 + PDC_FB_A1);
++	writel(BOT_FMT, p1 + PDC_FMT);
++	writel(BOT_STRIDE, p1 + PDC_STRIDE);
++	writel(BOT_DIM, p1 + PDC_DIM);
++	writel(0, p1 + PDC_SEL);
++
++	if (!(readl(p0 + PDC_CNT) & 1))
++		writel(0x00010501, p0 + PDC_CNT);
++	if (!(readl(p1 + PDC_CNT) & 1))
++		writel(0x00010501, p1 + PDC_CNT);
++
++	/* backlight PWM must be enabled for the backlights to light */
++	if (!(readl(lcd + LCD_ABL0 + ABL_BL_PWM) & BIT(16)))
++		writel(0x1023E, lcd + LCD_ABL0 + ABL_BL_PWM);
++	if (!(readl(lcd + LCD_ABL1 + ABL_BL_PWM) & BIT(16)))
++		writel(0x1023E, lcd + LCD_ABL1 + ABL_BL_PWM);
++	if (!readl(lcd + LCD_ABL0 + ABL_BL_DUTY))
++		writel(0x5F, lcd + LCD_ABL0 + ABL_BL_DUTY);
++	if (!readl(lcd + LCD_ABL1 + ABL_BL_DUTY))
++		writel(0x5F, lcd + LCD_ABL1 + ABL_BL_DUTY);
++
++	writel(0, lcd + LCD_ABL0 + ABL_FILL);
++	writel(0, lcd + LCD_ABL1 + ABL_FILL);
++
++	ctr_lcd_dump("seamless-out", lcd, p0, p1);
++out:
++	if (p1)
++		iounmap(p1);
++	if (p0)
++		iounmap(p0);
++	if (lcd)
++		iounmap(lcd);
++}
++
++/* ---- SD card hand-off -------------------------------------------------- */
++
+ /*
+  * Called by the SD host driver before it touches the SD card. On seamless
+- * boots the ARM9 loader is still recording to the card; wait until it has
+- * released it. Never share the card: if the ARM9 does not let go, the SD
+- * controller is not probed at all.
++ * boots the ARM9 loader keeps recording to the card until userspace asks
++ * for it (see release below), so defer the probe until then. Never share
++ * the card.
+  */
+ int ctr_boottrace_sd_handoff(struct device *dev)
++{
++	if (!bt_watch)
++		return 0;
++	if (readl(diag(D_WATCH)) != WATCH_DONE) {
++		if (!bt_sd_dev) {
++			bt_sd_dev = get_device(dev);
++			dev_info(dev, "ARM9 still records the boot trace, waiting for userspace\n");
++		}
++		return -EPROBE_DEFER;
++	}
++	ctr_boottrace_stage(CTR_KSTAGE_SD_GO);
++	dev_info(dev, "ARM9 released the SD card after the boot trace\n");
++	ctr_bt_restore_loglevel();
++	return 0;
++}
++EXPORT_SYMBOL_GPL(ctr_boottrace_sd_handoff);
++
++static void ctr_bt_attach_fn(struct work_struct *w)
++{
++	struct device *dev = bt_sd_dev;
++	int ret;
++
++	if (!dev)
++		return;
++	ret = device_attach(dev);
++	pr_info("ctr-boottrace: SD host attach -> %d\n", ret);
++}
++static DECLARE_WORK(ctr_bt_attach_work, ctr_bt_attach_fn);
++
++static int ctr_bt_release(void)
+ {
+ 	int i;
+ 
+ 	if (!bt_watch)
+-		return 0;
++		return 0;	/* chainload boot: nothing to do */
++	mutex_lock(&bt_release_lock);
+ 	if (readl(diag(D_WATCH)) != WATCH_DONE) {
+ 		ctr_boottrace_stage(CTR_KSTAGE_SD_HANDOFF);
+-		for (i = 0; i < 8000; i++) {
++		for (i = 0; i < 5000; i++) {
+ 			if (readl(diag(D_WATCH)) == WATCH_DONE)
+ 				break;
+ 			usleep_range(1000, 2000);
+ 		}
+-		if (readl(diag(D_WATCH)) != WATCH_DONE) {
+-			dev_crit(dev, "ARM9 still owns the SD card, not probing it\n");
+-			return -EBUSY;
+-		}
+ 	}
+-	ctr_boottrace_stage(CTR_KSTAGE_SD_GO);
+-	dev_info(dev, "ARM9 released the SD card after the boot trace\n");
+-	ctr_bt_restore_loglevel();
++	if (readl(diag(D_WATCH)) != WATCH_DONE) {
++		mutex_unlock(&bt_release_lock);
++		pr_crit("ctr-boottrace: ARM9 still owns the SD card, not probing it\n");
++		return -EBUSY;
++	}
++	mutex_unlock(&bt_release_lock);
++	schedule_work(&ctr_bt_attach_work);
+ 	return 0;
+ }
+-EXPORT_SYMBOL_GPL(ctr_boottrace_sd_handoff);
++
++static int bt_release_set(const char *val, const struct kernel_param *kp)
++{
++	bool on;
++	int ret = kstrtobool(val, &on);
++
++	if (ret)
++		return ret;
++	return on ? ctr_bt_release() : 0;
++}
++
++static int bt_release_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%d\n", bt_watch ?
++			  readl(diag(D_WATCH)) == WATCH_DONE : 1);
++}
++
++static const struct kernel_param_ops bt_release_ops = {
++	.set = bt_release_set,
++	.get = bt_release_get,
++};
++module_param_cb(release, &bt_release_ops, NULL, 0644);
++MODULE_PARM_DESC(release, "write 1: let the ARM9 finish the boot trace and hand over the SD card");
++
++/* userspace breadcrumbs: 0x80..0xEF */
++static int bt_stage_set(const char *val, const struct kernel_param *kp)
++{
++	unsigned int st;
++	int ret = kstrtouint(val, 0, &st);
++
++	if (ret)
++		return ret;
++	if (st < CTR_KSTAGE_USERSPACE || st > 0xEF)
++		return -EINVAL;
++	ctr_boottrace_stage(st);
++	pr_info("ctr-boottrace: userspace stage 0x%02x\n", st);
++	return 0;
++}
++
++static int bt_stage_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "0x%x\n", bt_diag_ok() ? readl(diag(D_KSTAGE)) : 0);
++}
++
++static const struct kernel_param_ops bt_stage_ops = {
++	.set = bt_stage_set,
++	.get = bt_stage_get,
++};
++module_param_cb(stage, &bt_stage_ops, NULL, 0644);
++MODULE_PARM_DESC(stage, "boot stage breadcrumb (userspace writes 0x80..0xEF)");
++
++static int bt_seamless_get(char *buf, const struct kernel_param *kp)
++{
++	return sysfs_emit(buf, "%d\n", bt_watch);
++}
++
++static const struct kernel_param_ops bt_seamless_ops = {
++	.get = bt_seamless_get,
++};
++module_param_cb(seamless, &bt_seamless_ops, NULL, 0444);
++MODULE_PARM_DESC(seamless, "1 if this was a seamless (HOME Menu) boot");
+ 
+ void __init ctr_boottrace_init_late(void)
+ {
+-	ctr_bt_restore_loglevel();
++	/* seamless: keep full logging until userspace releases the SD card */
++	if (!bt_watch)
++		ctr_bt_restore_loglevel();
+ 	ctr_boottrace_stage(CTR_KSTAGE_INIT_LATE);
+ }
+diff --git a/arch/arm/mach-ctr/boottrace.h b/arch/arm/mach-ctr/boottrace.h
+index b2536c065a..935ab58284 100644
+--- a/arch/arm/mach-ctr/boottrace.h
++++ b/arch/arm/mach-ctr/boottrace.h
+@@ -5,9 +5,11 @@
+ void ctr_boottrace_map_io(void);
+ void ctr_boottrace_init_early(void);
+ void ctr_boottrace_init_late(void);
++void ctr_boottrace_lcd(void);
+ #else
+ static inline void ctr_boottrace_map_io(void) { }
+ static inline void ctr_boottrace_init_early(void) { }
+ static inline void ctr_boottrace_init_late(void) { }
++static inline void ctr_boottrace_lcd(void) { }
+ #endif
+ #endif
+diff --git a/arch/arm/mach-ctr/main_ctr.c b/arch/arm/mach-ctr/main_ctr.c
+index 2586707714..75205d98b5 100644
+--- a/arch/arm/mach-ctr/main_ctr.c
++++ b/arch/arm/mach-ctr/main_ctr.c
+@@ -40,6 +40,7 @@ static void __init ctr_dt_init_machine(void)
+ 	ctr_boottrace_stage(CTR_KSTAGE_INIT_MACHINE);
+ 
+ 	nintendo3ds_bottom_setup_fb();
++	ctr_boottrace_lcd();
+ 	ctr_pdn_setup();
+ 
+ 	of_platform_default_populate(NULL, NULL, NULL);
+diff --git a/include/linux/platform_data/ctr-boottrace.h b/include/linux/platform_data/ctr-boottrace.h
+index 25ff5cade3..cc288bb52b 100644
+--- a/include/linux/platform_data/ctr-boottrace.h
++++ b/include/linux/platform_data/ctr-boottrace.h
+@@ -4,9 +4,9 @@
+  *
+  * firm_linux_loader keeps a 0x100-byte diagnostic block at 0x1FFFFE00 in
+  * AXI WRAM. On a seamless (HOME Menu) boot its ARM9 side keeps the SD card
+- * after the hand-off and records the kernel's stage and early printk ring
+- * (16 KiB at 0x1FFF8000) to /linux/boot_trace.txt until the SD host driver
+- * asks for the card.
++ * after the hand-off and records the kernel's stage and printk ring
++ * (24 KiB at 0x1FFF8000) to /linux/boot_trace.txt until userspace asks for
++ * the card (/sys/module/boottrace/parameters/release).
+  */
+ #ifndef __LINUX_PLATFORM_DATA_CTR_BOOTTRACE_H
+ #define __LINUX_PLATFORM_DATA_CTR_BOOTTRACE_H
+@@ -14,6 +14,7 @@
+ #define CTR_BT_DIAG_PHYS	0x1FFFFE00
+ #define CTR_BT_DIAG_MAGIC	0x4C334447	/* "L3DG" */
+ #define CTR_BT_KSTAGE_OFF	0x80
++#define CTR_BT_RING_SIZE	0x6000
+ 
+ #define CTR_KSTAGE_DECOMP	0x10
+ #define CTR_KSTAGE_DECOMP_DONE	0x11
+@@ -25,6 +26,7 @@
+ #define CTR_KSTAGE_SD_HANDOFF	0x60
+ #define CTR_KSTAGE_SD_GO	0x61
+ #define CTR_KSTAGE_INIT_LATE	0x70
++#define CTR_KSTAGE_USERSPACE	0x80	/* /init started (0x80..0xEF: userspace) */
+ 
+ #ifdef __ASSEMBLY__
+ #ifdef CONFIG_NINTENDO3DS_BOOTTRACE
+-- 
+2.39.5
+

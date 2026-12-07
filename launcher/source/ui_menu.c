@@ -1502,12 +1502,18 @@ static bool try_boot_linux(L3dsAppState *app)
 	get_surfaces(&top, &bot);
 	ui_fill_gradient_v(&top, COL_BG_TOP, COL_BG_BOT);
 	draw_top_header(app, &top);
-	ui_fill_round_rect(&top, 34, 78, 332, 92, 8, COL_CARD, COL_EMERALD);
-	ui_draw_text(&top, 118, 98, L3DS_FONT_LG, COL_EMERALD_LT, "Booting Linux...");
-	ui_draw_text(&top, 64, 126, L3DS_FONT_SM, COL_TEXT_SUB,
+	ui_fill_round_rect(&top, 34, 70, 332, 120, 8, COL_CARD, COL_EMERALD);
+	ui_draw_text(&top, 118, 88, L3DS_FONT_LG, COL_EMERALD_LT, "Booting Linux...");
+	ui_draw_text(&top, 64, 116, L3DS_FONT_SM, COL_TEXT_SUB,
 		     "Installing temporary /luma/agb.firm & firmlaunching.");
-	ui_draw_text(&top, 64, 142, L3DS_FONT_SM, COL_TEXT_MUTED,
+	ui_draw_text(&top, 64, 132, L3DS_FONT_SM, COL_TEXT_MUTED,
 		     "agb.firm auto-restores as soon as Linux mounts SD.");
+	/* known issue (v0.4.x): core 1 may not come up after a firmlaunch */
+	ui_draw_text(&top, 48, 154, L3DS_FONT_SM, COL_AMBER,
+		     app->is_new3ds ? "Known issue: seamless boot may run 3 of 4 cores."
+				    : "Known issue: seamless boot may run 1 of 2 cores.");
+	ui_draw_text(&top, 48, 168, L3DS_FONT_SM, COL_AMBER,
+		     "Hold START + POWER (Luma menu) for all cores.");
 	ui_fill_gradient_v(&bot, COL_BG_TOP, COL_BG_BOT);
 	present();
 

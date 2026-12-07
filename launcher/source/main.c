@@ -224,12 +224,12 @@ int main(void)
 	{
 		size_t cap = (size_t)L3DS_TRACE_SECTORS * 512u;
 		char *img = malloc(cap);
-		char *txt = malloc(24576);
+		char *txt = malloc(L3DS_TRACE_TEXT_CAP);
 		FILE *tf = fopen("sdmc:/linux/boot_trace.txt", "rb");
 		if (tf && img && txt) {
 			size_t n = fread(img, 1, cap, tf);
 			char summary[160];
-			int valid = l3ds_boot_trace_decode(img, n, txt, 24576, summary, sizeof(summary));
+			int valid = l3ds_boot_trace_decode(img, n, txt, L3DS_TRACE_TEXT_CAP, summary, sizeof(summary));
 			if (valid > 0) {
 				char opath[300];
 				snprintf(opath, sizeof(opath), "%s/logs/boot_trace_last.txt", app.linux_dir);

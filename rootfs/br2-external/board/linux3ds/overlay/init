@@ -1,0 +1,24 @@
+#!/bin/sh
+# linux3ds-enhanced initramfs /init: buildroot's fs/cpio/init plus a
+# "reached userspace" breadcrumb. On seamless (HOME Menu) boots the ARM9
+# loader is still recording the boot trace to the SD card; stage 0x80 lands
+# in /linux/boot_trace.txt and turns the notification LED white-blue.
+/bin/mount -t devtmpfs devtmpfs /dev
+
+if /bin/mount -t sysfs sysfs /sys 2>/dev/null; then
+	p=/sys/module/boottrace/parameters/stage
+	[ -w "$p" ] && echo 0x80 > "$p" 2>/dev/null
+	/bin/umount /sys 2>/dev/null
+fi
+
+# use the /dev/console device node from devtmpfs if possible to not
+# confuse glibc's ttyname_r().
+# This may fail (E.G. booted with console=), and errors from exec will
+# terminate the shell, so use a subshell for the test
+if (exec 0</dev/console) 2>/dev/null; then
+    exec 0</dev/console
+    exec 1>/dev/console
+    exec 2>/dev/console
+fi
+
+exec /sbin/init "$@"
