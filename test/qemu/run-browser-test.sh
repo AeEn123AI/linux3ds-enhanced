@@ -77,9 +77,12 @@ s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5)
 def cmd(c, t=0.3):
     s.sendall((c + "\n").encode()); time.sleep(t)
 cmd("screendump %s" % sys.argv[2], 2)
-# pointer into the red link (below NetSurf's toolbar), then left click
-for _ in range(4):
-    cmd("mouse_move 20 25", 0.4)
+# pointer to the top-left corner (it starts in the middle and is clamped),
+# then into the red link below NetSurf's toolbar, then left click
+for _ in range(6):
+    cmd("mouse_move -80 -60", 0.3)
+for _ in range(2):
+    cmd("mouse_move 60 40", 0.4)
 cmd("mouse_button 1", 0.3); cmd("mouse_button 0", 6)
 cmd("screendump %s" % sys.argv[3], 2)
 s.close()
