@@ -5,7 +5,8 @@
 #
 # Xfce runs on Xvfb at 400x240 (the real aspect of the top screen) and
 # ctr-xbridge copies it to /dev/fb0 (800x240 wide mode, every pixel doubled)
-# and feeds it the touchscreen, buttons, circle pad and ctr-osk keyboard.
+# and feeds it the keyboards and mice: ctr-osk (keyboard / trackpad),
+# ctr-mouse (circle pad) and the 3DS buttons.
 # Everything lives in /linux/desktop.sqfs + /linux/xfce.sqfs on the SD card,
 # mounted read-only over /usr only while the desktop runs.
 . /usr/lib/linux3ds/common.sh
@@ -56,7 +57,6 @@ export XDG_DATA_DIRS=/usr/local/share:/usr/share
 export XDG_CONFIG_DIRS=/etc/xdg
 export XDG_CURRENT_DESKTOP=XFCE XDG_SESSION_TYPE=x11
 export NO_AT_BRIDGE=1 GTK_A11Y=none
-export XB_OSK_PIDFILE="$STATE/ctr-osk.pid"
 # testing knobs (QEMU): force the 3DS-style rotation / x2 scaling
 [ -n "$(cfg DESKTOP_XB_ROTATE "")" ] && export XB_ROTATE="$(cfg DESKTOP_XB_ROTATE "")"
 [ -n "$(cfg DESKTOP_XB_XSCALE "")" ] && export XB_XSCALE="$(cfg DESKTOP_XB_XSCALE "")"
@@ -94,6 +94,9 @@ dlog "Xvfb up after $(awk "BEGIN{print $(ts)-$t0}") s"
 ctr-xbridge >> "$LOG" 2>&1 &
 bpid=$!
 echo $bpid > "$RUN/xbridge.pid"
+# circle pad mouse (ctr-xbridge forwards it like any mouse)
+command -v ctr-mouse > /dev/null 2>&1 &&
+	ctr-mouse --pidfile "$RUN/mouse.pid" >> "$LOG" 2>&1 &
 
 dbus-run-session -- "/usr/libexec/l3ds/$SESSION-session" >> "$LOG" 2>&1 &
 spid=$!
@@ -118,6 +121,7 @@ echo $spid > "$RUN/session.pid"
 
 wait $bpid
 dlog "ctr-xbridge exited: leaving the desktop"
+[ -f "$RUN/mouse.pid" ] && kill "$(cat "$RUN/mouse.pid")" 2>/dev/null
 
 # stop the X clients (they die with the X server), then the server
 kill $xpid 2>/dev/null

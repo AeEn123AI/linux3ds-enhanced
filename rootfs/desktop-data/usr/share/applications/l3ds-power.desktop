@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=Shut down...
+Comment=Power off, back to the HOME Menu or leave the desktop (same as the POWER button)
+Exec=l3ds-power-dialog
+Icon=system-shutdown
+Categories=System;

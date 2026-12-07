@@ -3,8 +3,11 @@
 # boots the real initramfs with UI_MODE=browser and /linux/desktop.sqfs on a
 # FAT "SD card", lets NetSurf render a local page through the libnsfb linux
 # surface on the PL111 framebuffer, takes a screenshot and records RAM use.
+# Then it moves QEMU's PS/2 mouse and clicks a link (generic evdev mouse
+# input, the same path ctr-mouse and the ctr-osk trackpad use on the 3DS)
+# and checks that the next page loaded.
 # Not covered: 3DS screens (rotation/x2 is covered by the host unit test of
-# the surface), touch, ctr-osk, WiFi.
+# the surface), the 3DS input devices themselves, ctr-osk, WiFi.
 set -euo pipefail
 . "$(dirname "$0")/../../scripts/env.sh"
 QOUT="$OUT/kernel-qemu"
@@ -31,14 +34,19 @@ cat "$INITRD" "$T/probe.cpio.gz" > "$T/initrd.gz"
 cat > "$T/test.html" <<'HTML'
 <html><head><title>linux3ds-enhanced</title></head>
 <body style="font-family: sans-serif">
+<a href="p2.html" style="display:block; background:#cc0000; color:#ffffff; padding:40px 10px">Click anywhere here (page 2 is green)</a>
 <h1>linux3ds-enhanced</h1>
 <p>NetSurf on the <b>libnsfb linux surface</b>, loaded from
 <code>/linux/desktop.sqfs</code> overlaid on <code>/usr</code>.</p>
-<ul><li>Tap = click, drag = scroll</li><li>SELECT = keyboard / touchpad</li>
-<li>SELECT + START = quit</li></ul>
+<ul><li>Circle pad = mouse, A = click, B = right click</li>
+<li>Pad key / SELECT = trackpad</li><li>SELECT + START = quit</li></ul>
 <p style="color:#0a7">Rendered with DejaVu Sans via FreeType.</p>
 <form><input type="text" value="search..."> <input type="submit" value="Go"></form>
 </body></html>
+HTML
+cat > "$T/p2.html" <<'HTML'
+<html><head><title>page 2</title></head>
+<body style="background:#00aa00"><div style="height:600px">page 2</div></body></html>
 HTML
 printf 'AUTO_TEST=0\r\nSHELL_WIFI=0\r\nUI_MODE=browser\r\nBROWSER_HOME=file:///mnt/sd/linux/test.html\r\n' > "$T/config.txt"
 IMG="$T/sd.img"
@@ -47,7 +55,7 @@ echo 'start=2048, type=c' | sfdisk -q "$IMG"
 MT="$IMG@@1M"
 mformat -i "$MT" -F -v 3DS-SD ::
 mmd -i "$MT" ::/linux
-mcopy -i "$MT" "$T/config.txt" "$T/test.html" "$SQFS" ::/linux/
+mcopy -i "$MT" "$T/config.txt" "$T/test.html" "$T/p2.html" "$SQFS" ::/linux/
 
 echo "--- QEMU browser boot"
 timeout 420 qemu-system-arm -M realview-eb-mpcore -smp 2 -m 256M \
@@ -63,10 +71,18 @@ while [ $i -lt 240 ]; do
 	kill -0 $qpid 2>/dev/null || break
 	sleep 1; i=$((i + 1))
 done
-python3 - "$T/mon.sock" "$T/screen.ppm" <<'PY'
+python3 - "$T/mon.sock" "$T/screen.ppm" "$T/screen2.ppm" <<'PY'
 import socket, sys, time
 s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1]); time.sleep(0.5)
-s.sendall(("screendump %s\n" % sys.argv[2]).encode()); time.sleep(2); s.close()
+def cmd(c, t=0.3):
+    s.sendall((c + "\n").encode()); time.sleep(t)
+cmd("screendump %s" % sys.argv[2], 2)
+# pointer into the red link (below NetSurf's toolbar), then left click
+for _ in range(4):
+    cmd("mouse_move 20 25", 0.4)
+cmd("mouse_button 1", 0.3); cmd("mouse_button 0", 6)
+cmd("screendump %s" % sys.argv[3], 2)
+s.close()
 PY
 sleep 1
 kill $qpid 2>/dev/null || true; wait $qpid 2>/dev/null || true
@@ -74,7 +90,16 @@ mcopy -o -i "$MT" ::/linux/logs/mem.txt "$T/mem.txt" 2>/dev/null || true
 echo "--- mem.txt"; cat "$T/mem.txt" 2>/dev/null || { echo "no mem.txt"; tail -30 "$T/console.log"; exit 1; }
 python3 -c "
 from PIL import Image; im = Image.open('$T/screen.ppm'); print('screen', im.size)
-im.save('$T/screen.png'); im.crop((0, 0, 400, 240)).save('$T/browser-400x240.png')"
+im.save('$T/screen.png'); im.crop((0, 0, 400, 240)).save('$T/browser-400x240.png')
+im2 = Image.open('$T/screen2.ppm').convert('RGB'); im2.crop((0, 0, 400, 240)).save('$T/browser-click.png')
+def frac(im, want):
+    px = [im.getpixel((x, y)) for x in range(20, 380, 6) for y in range(60, 220, 6)]
+    return sum(1 for p in px if want(p)) / len(px)
+red = frac(im.convert('RGB'), lambda p: p[0] > 150 and p[1] < 80 and p[2] < 80)
+green = frac(im2, lambda p: p[1] > 120 and p[0] < 80 and p[2] < 80)
+print('red before %.2f, green after click %.2f' % (red, green))
+open('$T/click.txt', 'w').write('ok' if red > 0.05 and green > 0.5 else 'fail')"
 grep -q 'netsurf-fb pid' "$T/mem.txt" || { echo "FAIL: browser not running" >&2; exit 1; }
 grep -q squashfs "$T/mem.txt" && grep -q overlay "$T/mem.txt" || { echo "FAIL: desktop.sqfs not mounted" >&2; exit 1; }
-echo "browser test PASSED (screenshot $T/browser-400x240.png)"
+grep -q ok "$T/click.txt" || { echo "FAIL: mouse click did not open the link (see $T/browser-click.png)" >&2; exit 1; }
+echo "browser test PASSED (screenshots $T/browser-400x240.png, $T/browser-click.png)"

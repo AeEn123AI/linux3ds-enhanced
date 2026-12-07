@@ -134,13 +134,15 @@ static void test_dirty(void)
 
 static void test_bindings(void)
 {
-	assert(xb_button_binding(BTN_A).act == XB_ACT_BUTTON && xb_button_binding(BTN_A).arg == 1);
-	assert(xb_button_binding(BTN_TR).arg == 3);
-	assert(xb_button_binding(BTN_B).act == XB_ACT_ESCAPE);
-	assert(xb_button_binding(BTN_X).act == XB_ACT_WHEEL && xb_button_binding(BTN_X).arg == 4);
-	assert(xb_button_binding(BTN_Y).arg == 5);
-	assert(xb_button_binding(BTN_TL).act == XB_ACT_MODIFIER &&
-	       xb_button_binding(BTN_TL).arg == KEY_LEFTALT);
+	/* 3DS face/shoulder buttons are ctr-mouse's, mouse buttons are generic */
+	assert(xb_button_binding(BTN_A).act == XB_ACT_NONE);
+	assert(xb_button_binding(BTN_B).act == XB_ACT_NONE);
+	assert(xb_button_binding(BTN_X).act == XB_ACT_NONE);
+	assert(xb_button_binding(BTN_TL).act == XB_ACT_NONE);
+	assert(xb_button_binding(BTN_TR).act == XB_ACT_NONE);
+	assert(xb_button_binding(BTN_LEFT).act == XB_ACT_BUTTON && xb_button_binding(BTN_LEFT).arg == 1);
+	assert(xb_button_binding(BTN_RIGHT).arg == 3);
+	assert(xb_button_binding(BTN_MIDDLE).arg == 2);
 	assert(xb_button_binding(BTN_SELECT).act == XB_ACT_SELECT);
 	assert(xb_button_binding(BTN_START).act == XB_ACT_START);
 	assert(xb_button_binding(KEY_UP).act == XB_ACT_KEY);

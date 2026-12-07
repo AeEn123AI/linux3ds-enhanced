@@ -169,8 +169,35 @@ static const OskKey k_page_sym[] = {
 	K_SPEC(290, R4_Y, 28, R4_H, KEY_RIGHT,    "Rt",   OSK_ACT_KEY,         OSK_STYLE_SPEC,  OSK_ICON_RIGHT, true),
 };
 
+#define N_ABC (sizeof(k_page_abc) / sizeof(k_page_abc[0]))
+
+/* ABC page with a "Pad" (trackpad) key: Space gives up 30 px of its 96. */
+static bool g_pad_layout;
+static OskKey g_abc_pad[N_ABC + 1];
+
+static void build_pad_layout(void)
+{
+	size_t n = 0;
+	for (size_t i = 0; i < N_ABC; i++) {
+		g_abc_pad[n] = k_page_abc[i];
+		if (k_page_abc[i].keycode == KEY_SPACE) {
+			g_abc_pad[n].w = 66;
+			n++;
+			g_abc_pad[n] = (OskKey)K_SPEC(200, R4_Y, 28, R4_H, 0, "Pad",
+						      OSK_ACT_PAD_TOGGLE, OSK_STYLE_SPEC,
+						      OSK_ICON_NONE, false);
+		}
+		n++;
+	}
+}
+
 const OskKey *osk_page_keys(OskPage page, size_t *out_count)
 {
+	if (page == OSK_PAGE_ABC && g_pad_layout) {
+		if (out_count)
+			*out_count = N_ABC + 1;
+		return g_abc_pad;
+	}
 	if (page == OSK_PAGE_SYM) {
 		if (out_count)
 			*out_count = sizeof(k_page_sym) / sizeof(k_page_sym[0]);
@@ -194,6 +221,30 @@ void osk_init(OskState *st, OskDisplayMode mode, OskEmitFn emit, void *emit_ctx)
 	st->dirty = true;
 	st->emit = emit;
 	st->emit_ctx = emit_ctx;
+	g_pad_layout = false;
+}
+
+void osk_enable_pad(OskState *st, OskEmitFn emit, void *emit_ctx)
+{
+	st->pad_enabled = true;
+	st->pemit = emit;
+	st->pemit_ctx = emit_ctx;
+	build_pad_layout();
+	g_pad_layout = true;
+	st->dirty = true;
+}
+
+OskPadZone osk_pad_zone(int x, int y)
+{
+	if (y < OSK_PAD_TOP)
+		return OSK_PZ_NONE;
+	if (y < OSK_PAD_BOTTOM)
+		return x >= OSK_PAD_SCROLL_X ? OSK_PZ_SCROLL : OSK_PZ_PAD;
+	if (x < 106)
+		return OSK_PZ_LEFT;
+	if (x < 212)
+		return OSK_PZ_RIGHT;
+	return OSK_PZ_KBD;
 }
 
 void osk_map_touch(const OskState *st, int32_t rx, int32_t ry, int *out_x, int *out_y)
@@ -319,6 +370,10 @@ static void fire_key(OskState *st, const OskKey *k, uint64_t now_ms, bool is_rep
 			set_flash(st, "sent ^C (INT)", now_ms);
 		}
 		return;
+	case OSK_ACT_PAD_TOGGLE:
+		if (!is_repeat && st->pad_enabled)
+			osk_set_mode(st, OSK_MODE_PAD);
+		return;
 	case OSK_ACT_KEY:
 	default:
 		break;
@@ -350,8 +405,102 @@ static void fire_key(OskState *st, const OskKey *k, uint64_t now_ms, bool is_rep
 	}
 }
 
+static void pemit(OskState *st, uint16_t type, uint16_t code, int32_t v)
+{
+	if (st->pemit)
+		st->pemit(st->pemit_ctx, type, code, v);
+}
+
+static void pad_click(OskState *st, uint16_t btn)
+{
+	pemit(st, EV_KEY, btn, 1);
+	pemit(st, EV_SYN, SYN_REPORT, 0);
+	pemit(st, EV_KEY, btn, 0);
+	pemit(st, EV_SYN, SYN_REPORT, 0);
+}
+
+/* Trackpad: relative pointer like a laptop touchpad (gain 3/2), tap =
+ * click, right strip = wheel, bottom row = Left / Right / Keyboard. */
+static void pad_touch(OskState *st, bool down, int32_t rx, int32_t ry, uint64_t now_ms)
+{
+	int x, y;
+
+	osk_map_touch(st, rx, ry, &x, &y);
+	if (down && !st->touch_down) {
+		st->pad_zone = osk_pad_zone(x, y);
+		st->pad_last_x = x;
+		st->pad_last_y = y;
+		st->pad_acc_x = st->pad_acc_y = st->pad_acc_s = 0;
+		st->pad_moved = 0;
+		st->pad_down_ms = now_ms;
+		st->touch_down = true;
+		st->dirty = st->pad_zone >= OSK_PZ_LEFT;	/* button highlight */
+		return;
+	}
+	if (down) {
+		int dx = x - st->pad_last_x, dy = y - st->pad_last_y;
+		st->pad_last_x = x;
+		st->pad_last_y = y;
+		st->pad_moved += (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+		if (st->pad_zone == OSK_PZ_PAD && (dx || dy)) {
+			st->pad_acc_x += dx * 3;
+			st->pad_acc_y += dy * 3;
+			int ox = st->pad_acc_x / 2, oy = st->pad_acc_y / 2;
+			st->pad_acc_x -= ox * 2;
+			st->pad_acc_y -= oy * 2;
+			if (ox)
+				pemit(st, EV_REL, REL_X, ox);
+			if (oy)
+				pemit(st, EV_REL, REL_Y, oy);
+			if (ox || oy)
+				pemit(st, EV_SYN, SYN_REPORT, 0);
+		} else if (st->pad_zone == OSK_PZ_SCROLL && dy) {
+			/* scroll bar: drag down = scroll down */
+			st->pad_acc_s += dy;
+			while (st->pad_acc_s >= OSK_PAD_SCROLL_STEP) {
+				st->pad_acc_s -= OSK_PAD_SCROLL_STEP;
+				pemit(st, EV_REL, REL_WHEEL, -1);
+				pemit(st, EV_SYN, SYN_REPORT, 0);
+			}
+			while (st->pad_acc_s <= -OSK_PAD_SCROLL_STEP) {
+				st->pad_acc_s += OSK_PAD_SCROLL_STEP;
+				pemit(st, EV_REL, REL_WHEEL, 1);
+				pemit(st, EV_SYN, SYN_REPORT, 0);
+			}
+		}
+		return;
+	}
+	if (!st->touch_down)
+		return;
+	st->touch_down = false;
+	switch (st->pad_zone) {
+	case OSK_PZ_PAD:
+		if (st->pad_moved <= OSK_PAD_TAP_SLOP &&
+		    now_ms - st->pad_down_ms <= OSK_PAD_TAP_MS)
+			pad_click(st, BTN_LEFT);
+		break;
+	case OSK_PZ_LEFT:
+		pad_click(st, BTN_LEFT);
+		break;
+	case OSK_PZ_RIGHT:
+		pad_click(st, BTN_RIGHT);
+		break;
+	case OSK_PZ_KBD:
+		osk_set_mode(st, OSK_MODE_OSK);
+		break;
+	default:
+		break;
+	}
+	st->pad_zone = OSK_PZ_NONE;
+	st->dirty = true;
+}
+
 void osk_touch_sync(OskState *st, bool down, int32_t rx, int32_t ry, uint64_t now_ms)
 {
+	if (st->mode == OSK_MODE_PAD && st->pad_enabled) {
+		pad_touch(st, down, rx, ry, now_ms);
+		return;
+	}
 	if (st->mode == OSK_MODE_DIM || st->mode == OSK_MODE_PAD) {
 		st->touch_down = down;
 		return;
@@ -419,7 +568,21 @@ void osk_hw_button(OskState *st, uint16_t code, int32_t value, uint64_t now_ms)
 		return;
 	}
 	if (code == BTN_SELECT) {
+		if (pressed) {
+			st->hw_select_chord = st->hw_start_held;
+		} else if (st->hw_select_held && !st->hw_select_chord &&
+			   st->pad_enabled) {
+			/* SELECT tap: keyboard <-> trackpad */
+			osk_set_mode(st, st->mode == OSK_MODE_PAD ? OSK_MODE_OSK
+								  : OSK_MODE_PAD);
+		}
 		st->hw_select_held = pressed;
+		return;
+	}
+	if (st->hw_select_held && pressed)
+		st->hw_select_chord = true;	/* SELECT+X etc.: not a tap */
+	if (code == BTN_START) {
+		st->hw_start_held = pressed;
 		return;
 	}
 	if (code == BTN_TR) {
@@ -788,20 +951,44 @@ static void render_pad_card(const OskState *st, uint8_t *rgb)
 	fill_rect(rgb, 0, 0, OSK_W, OSK_H, C_BG);
 	fill_rect(rgb, 0, 0, OSK_W, 24, C_HDR);
 	fill_rect(rgb, 0, 24, OSK_W, 1, C_DIV);
-	draw_text(rgb, &font_md, 10, 6, C_TXT, "Touchpad  -  pointer on top screen");
-	/* the touch area maps 1:1 (scaled) onto the top screen */
-	fill_round_rect(rgb, 8, 32, OSK_W - 16, 150, 8, C_HDR, C_KEY_BDR);
-	draw_text(rgb, &font_sm, 20, 44,  C_TXT_SUB, "Tap = click     Drag = scroll");
-	draw_text(rgb, &font_sm, 20, 60,  C_TXT_SUB, "A = click   B = back   X/Y = wheel");
-	draw_text(rgb, &font_sm, 20, 76,  C_TXT_SUB, "L/R = page up/down   D-pad = arrows");
-	draw_text(rgb, &font_sm, 20, 92,  C_TXT_SUB, "Circle pad = move pointer");
-	draw_text(rgb, &font_sm, 20, 116, C_SKY,     "SELECT = keyboard  <->  touchpad");
-	draw_text(rgb, &font_sm, 20, 132, C_TXT_MUTED, "SELECT + START = quit");
+	draw_text(rgb, &font_md, 10, 6, C_TXT, "Trackpad");
+	draw_text(rgb, &font_sm, 92, 8, C_TXT_MUTED, "SELECT or Keyboard = type");
+
+	/* pad area */
+	fill_round_rect(rgb, 4, OSK_PAD_TOP + 2, OSK_PAD_SCROLL_X - 8,
+			OSK_PAD_BOTTOM - OSK_PAD_TOP - 4, 8, C_HDR, C_KEY_BDR);
+	draw_text(rgb, &font_sm, 16, 40,  C_TXT_SUB, "Drag = move pointer   Tap = click");
+	draw_text(rgb, &font_sm, 16, 58,  C_TXT_SUB, "Circle pad = pointer   A = click");
+	draw_text(rgb, &font_sm, 16, 76,  C_TXT_SUB, "B = right click   X / Y = wheel");
+	draw_text(rgb, &font_sm, 16, 94,  C_TXT_SUB, "L + circle pad = scroll");
+	draw_text(rgb, &font_sm, 16, 160, C_TXT_MUTED, "SELECT + START = quit");
+
+	/* scroll strip */
+	fill_round_rect(rgb, OSK_PAD_SCROLL_X, OSK_PAD_TOP + 2, OSK_W - OSK_PAD_SCROLL_X - 4,
+			OSK_PAD_BOTTOM - OSK_PAD_TOP - 4, 6, C_SPEC_BG, C_SPEC_BDR);
+	draw_icon(rgb, OSK_ICON_UP, (OSK_PAD_SCROLL_X + OSK_W - 4) / 2, OSK_PAD_TOP + 20, C_TXT_SUB);
+	draw_icon(rgb, OSK_ICON_UP, (OSK_PAD_SCROLL_X + OSK_W - 4) / 2, OSK_PAD_TOP + 28, C_TXT_SUB);
+	draw_icon(rgb, OSK_ICON_DOWN, (OSK_PAD_SCROLL_X + OSK_W - 4) / 2, OSK_PAD_BOTTOM - 28, C_TXT_SUB);
+	draw_icon(rgb, OSK_ICON_DOWN, (OSK_PAD_SCROLL_X + OSK_W - 4) / 2, OSK_PAD_BOTTOM - 20, C_TXT_SUB);
+
+	/* bottom buttons */
+	static const struct { int x, w; OskPadZone z; const char *l; } b[] = {
+		{   2, 102, OSK_PZ_LEFT,  "Left" },
+		{ 108, 102, OSK_PZ_RIGHT, "Right" },
+		{ 214, 104, OSK_PZ_KBD,   "Keyboard" },
+	};
+	for (size_t i = 0; i < sizeof(b) / sizeof(b[0]); i++) {
+		bool hot = st->touch_down && st->pad_zone == (int)b[i].z;
+		Rgb bg = hot ? C_PRESS_BG : (b[i].z == OSK_PZ_KBD ? C_ENT_BG : C_SPEC_BG);
+		Rgb bd = hot ? C_PRESS_BDR : (b[i].z == OSK_PZ_KBD ? C_ENT_BDR : C_SPEC_BDR);
+		Rgb fg = b[i].z == OSK_PZ_KBD ? C_ENT_FG : C_TXT;
+		fill_round_rect(rgb, b[i].x, OSK_PAD_BOTTOM + 2, b[i].w, OSK_H - OSK_PAD_BOTTOM - 4,
+				6, bg, bd);
+		int tw = text_width(&font_md, b[i].l);
+		draw_text(rgb, &font_md, b[i].x + (b[i].w - tw) / 2, OSK_PAD_BOTTOM + 15, fg, b[i].l);
+	}
 	if (st->flash_text[0])
 		draw_pill(rgb, OSK_W - 108, 5, st->flash_text, C_FLASH_BG, C_FLASH_BDR, C_FLASH_FG);
-	const char *hint = "Press SELECT to type";
-	int tw = text_width(&font_md, hint);
-	draw_text(rgb, &font_md, (OSK_W - tw) / 2, 204, C_DIV, hint);
 }
 
 void osk_set_mode(OskState *st, OskDisplayMode mode)

@@ -54,7 +54,7 @@ static void expect_ev(const RecBuf *b, size_t idx, uint16_t type, uint16_t code,
 	assert(b->ev[idx].value == val);
 }
 
-static void test_layouts_bounds_and_no_overlap(void)
+static void check_layouts(void)
 {
 	for (int p = 0; p < OSK_PAGE_COUNT; p++) {
 		size_t n = 0;
@@ -77,6 +77,112 @@ static void test_layouts_bounds_and_no_overlap(void)
 		/* Header strip never hits a key */
 		assert(osk_hit_test((OskPage)p, 160, 8) == -1);
 	}
+}
+
+static void test_layouts_bounds_and_no_overlap(void)
+{
+	OskState st;
+	osk_init(&st, OSK_MODE_OSK, NULL, NULL);
+	check_layouts();
+	assert(find_label(OSK_PAGE_ABC, "Pad") == NULL);
+	osk_enable_pad(&st, NULL, NULL);	/* layout with the Pad key */
+	check_layouts();
+	assert(find_label(OSK_PAGE_ABC, "Pad") != NULL);
+	assert(find_label(OSK_PAGE_ABC, "Space")->w == 66);
+	osk_init(&st, OSK_MODE_OSK, NULL, NULL);
+	assert(find_label(OSK_PAGE_ABC, "Pad") == NULL);
+}
+
+static int32_t raw_x(int x) { return (int32_t)((int64_t)x * 4096 / OSK_W + 4); }
+static int32_t raw_y(int y) { return (int32_t)((int64_t)y * 4096 / OSK_H + 4); }
+
+static int count_ev(const RecBuf *b, uint16_t type, uint16_t code, int32_t *sum)
+{
+	int n = 0;
+	*sum = 0;
+	for (size_t i = 0; i < b->n; i++)
+		if (b->ev[i].type == type && b->ev[i].code == code) {
+			n++;
+			*sum += b->ev[i].value;
+		}
+	return n;
+}
+
+static void test_trackpad(void)
+{
+	RecBuf kb = {0}, pb = {0};
+	OskState st;
+	int32_t sum;
+
+	osk_init(&st, OSK_MODE_OSK, rec_emit, &kb);
+	osk_enable_pad(&st, rec_emit, &pb);
+
+	/* the Pad key switches to the trackpad, no key events */
+	tap_key_center(&st, find_label(OSK_PAGE_ABC, "Pad"), 100);
+	assert(st.mode == OSK_MODE_PAD && kb.n == 0 && pb.n == 0);
+
+	/* drag right/down 40 px -> about 60 px of relative motion, no click */
+	osk_touch_sync(&st, true, raw_x(100), raw_y(100), 200);
+	for (int i = 1; i <= 4; i++)
+		osk_touch_sync(&st, true, raw_x(100 + 10 * i), raw_y(100 + 5 * i), 200 + 33u * i);
+	osk_touch_sync(&st, false, raw_x(140), raw_y(120), 400);
+	assert(count_ev(&pb, EV_REL, REL_X, &sum) > 0 && sum >= 58 && sum <= 62);
+	assert(count_ev(&pb, EV_REL, REL_Y, &sum) > 0 && sum >= 28 && sum <= 32);
+	assert(count_ev(&pb, EV_KEY, BTN_LEFT, &sum) == 0);
+	assert(kb.n == 0);
+
+	/* tap = left click */
+	pb.n = 0;
+	osk_touch_sync(&st, true, raw_x(60), raw_y(60), 1000);
+	osk_touch_sync(&st, false, raw_x(61), raw_y(60), 1080);
+	assert(count_ev(&pb, EV_KEY, BTN_LEFT, &sum) == 2 && sum == 1);
+
+	/* a long press without movement is not a click */
+	pb.n = 0;
+	osk_touch_sync(&st, true, raw_x(60), raw_y(60), 2000);
+	osk_touch_sync(&st, false, raw_x(60), raw_y(60), 2600);
+	assert(pb.n == 0);
+
+	/* scroll strip: drag down 30 px = 2 wheel-down clicks */
+	osk_touch_sync(&st, true, raw_x(300), raw_y(60), 3000);
+	osk_touch_sync(&st, true, raw_x(300), raw_y(75), 3033);
+	osk_touch_sync(&st, true, raw_x(300), raw_y(90), 3066);
+	osk_touch_sync(&st, false, raw_x(300), raw_y(90), 3100);
+	assert(count_ev(&pb, EV_REL, REL_WHEEL, &sum) == 2 && sum == -2);
+	assert(count_ev(&pb, EV_KEY, BTN_LEFT, &sum) == 0);
+
+	/* bottom Right button = right click; Keyboard returns to the OSK */
+	pb.n = 0;
+	osk_touch_sync(&st, true, raw_x(150), raw_y(220), 4000);
+	osk_touch_sync(&st, false, raw_x(150), raw_y(220), 4050);
+	assert(count_ev(&pb, EV_KEY, BTN_RIGHT, &sum) == 2 && sum == 1);
+	osk_touch_sync(&st, true, raw_x(280), raw_y(220), 5000);
+	osk_touch_sync(&st, false, raw_x(280), raw_y(220), 5050);
+	assert(st.mode == OSK_MODE_OSK && kb.n == 0);
+
+	/* SELECT tap toggles; SELECT+B (^C chord) and SELECT+START do not */
+	osk_hw_button(&st, BTN_SELECT, 1, 6000);
+	osk_hw_button(&st, BTN_SELECT, 0, 6100);
+	assert(st.mode == OSK_MODE_PAD);
+	osk_hw_button(&st, BTN_SELECT, 1, 6200);
+	osk_hw_button(&st, BTN_B, 1, 6250);
+	osk_hw_button(&st, BTN_B, 0, 6300);
+	osk_hw_button(&st, BTN_SELECT, 0, 6350);
+	assert(st.mode == OSK_MODE_PAD && kb.n > 0);	/* ^C sent, no toggle */
+	osk_hw_button(&st, BTN_START, 1, 6400);
+	osk_hw_button(&st, BTN_SELECT, 1, 6450);
+	osk_hw_button(&st, BTN_SELECT, 0, 6500);
+	osk_hw_button(&st, BTN_START, 0, 6550);
+	assert(st.mode == OSK_MODE_PAD);
+	osk_hw_button(&st, BTN_SELECT, 1, 6600);
+	osk_hw_button(&st, BTN_SELECT, 0, 6650);
+	assert(st.mode == OSK_MODE_OSK);
+
+	/* without --pad, SELECT does nothing to the mode */
+	osk_init(&st, OSK_MODE_OSK, rec_emit, &kb);
+	osk_hw_button(&st, BTN_SELECT, 1, 7000);
+	osk_hw_button(&st, BTN_SELECT, 0, 7050);
+	assert(st.mode == OSK_MODE_OSK);
 }
 
 static void test_sticky_and_locked_modifiers(void)
@@ -167,7 +273,7 @@ static void test_pad_mode_ignores_touch(void)
 	assert(st.mode == OSK_MODE_PAD && st.dirty);
 	const OskKey *k = find_label(OSK_PAGE_ABC, "q");
 	tap_key_center(&st, k, 100);
-	assert(b.n == 0);		/* touches belong to the browser */
+	assert(b.n == 0);		/* no keys; no pointer without --pad */
 	osk_set_mode(&st, OSK_MODE_OSK);
 	tap_key_center(&st, k, 300);
 	assert(b.n > 0);
@@ -320,6 +426,8 @@ int main(void)
 	printf("  [PASS] test_hw_buttons_and_rotated_blit\n");
 	test_pad_mode_ignores_touch();
 	printf("  [PASS] test_pad_mode_ignores_touch\n");
-	printf("All 5 ctr-osk host unit test suites PASSED.\n");
+	test_trackpad();
+	printf("  [PASS] test_trackpad\n");
+	printf("All 6 ctr-osk host unit test suites PASSED.\n");
 	return 0;
 }

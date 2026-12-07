@@ -18,6 +18,25 @@
   show the loader, the kernel boot and SDIO/BMI on a PC. It would need
   stubs for the WMI commands ath6kl sends after BMI_DONE.
 
+## 0b. Seamless boot status (v0.4.1, 2026-12-07)
+
+* v0.3.0 on Alfie's N3DS XL: kernel ran to ~1.6 s, top screen black,
+  bottom screen noise, CPU1 failed to come online, nothing logged after the
+  SD hand-off.
+* v0.4.1 (untested on hardware): LCD power-up in open_agb_firm's order
+  (panels released and initialised with the output forced black), kernel
+  re-points both PDCs at its framebuffers and logs the LCD/PDC registers,
+  core 1 CP15 reset + SEV, boot trace until userspace (`/init` stage 0x80,
+  `S05sd` 0x81).
+* **Known issue: CPU1 on seamless boots.** If the next trace still shows
+  `c1=` without `C1_JUMPED` (0x10000) or "CPU1: failed to come online":
+  check whether Horizon parks core 1 in the 0x1FFFFFDC loop at all after a
+  firmlaunch (the `c1=` field says whether it reached our `smp_start`). If
+  it never does, the cheap way out is to reset core 1 like cores 2/3 (boot
+  ROM overlay + PDN_LGR_CPU_CNT) on New 3DS; on Old 3DS core 1 cannot be
+  reset that way. Until then users get 3 of 4 cores and should use
+  START+POWER for all four (README, release notes, launcher boot screen).
+
 ## 1. Userspace on-screen keyboard (replace the in-kernel one)
 
 The current keyboard lives in the touchscreen driver
@@ -123,6 +142,14 @@ unmeasured.
 * Later: a real root filesystem on a second SD partition (Void Linux or a
   buildroot image) for installing more software.
 
+## 4b. Input (v0.4.1)
+
+* Done: circle pad mouse (`ctr-mouse`, uinput), trackpad mode in ctr-osk
+  (second uinput mouse), NetSurf input made generic (no patch), POWER short
+  press = clean shutdown / desktop dialog (`ctr-powerd`).
+* Next: C-stick / ZL / ZR (New 3DS) need a kernel driver for the IR/QTM MCU
+  bus; then C-stick = scroll, ZL/ZR = back/forward (BTN_SIDE/BTN_EXTRA).
+
 ## 5. Safety work that should stay with every phase
 
 * Keep `scripts/check-safety.sh` in every build. Any new driver that needs
@@ -130,7 +157,8 @@ unmeasured.
   arm9linuxfw allow list. **Never** the SD/MMC controllers, NDMA/XDMA,
   `CFG9_SDMMCCTL` or the OTP/boot ROM lock registers.
 * If a root filesystem on SD is added: always `sync`/umount before power-off.
-  Consider a power-button handler that does that.
+  The power-button handler (`ctr-powerd` -> `power-button` -> `bye`) does
+  that already for the FAT partition.
 
 ## 6. Ideas parking lot (Alfie, 2026-12-05, not started)
 

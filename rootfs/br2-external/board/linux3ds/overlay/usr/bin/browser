@@ -1,16 +1,25 @@
 #!/bin/sh
 # NetSurf web browser on the top screen (linux3ds-enhanced Browser mode).
 #   browser [URL]
-# Bottom screen: SELECT switches keyboard <-> touchpad. SELECT+START quits.
+# Bottom screen: the ctr-osk keyboard (Pad key / SELECT = trackpad).
+# Circle pad = mouse (ctr-mouse), A = click, B = right click. SELECT+START quits.
 . /usr/lib/linux3ds/common.sh
 /usr/sbin/desktop-mount || exit 1
 NS=$(command -v netsurf-fb || command -v netsurf)
 [ -n "$NS" ] || { echo "browser: netsurf not found in desktop.sqfs" >&2; exit 1; }
 export HOME=/root
-export NSFB_OSK_PIDFILE="$STATE/ctr-osk.pid"
 url=${1:-$(cfg BROWSER_HOME "https://lite.duckduckgo.com/lite/")}
 # fb0 = top screen (240x800 portrait, wide mode) -> 400x240 logical
-"$NS" -f linux -w 400 -h 240 -b 16 "$url" > "$LOGDIR/browser.log" 2>&1
+"$NS" -f linux -w 400 -h 240 -b 16 "$url" > "$LOGDIR/browser.log" 2>&1 &
+nspid=$!
+# circle pad mouse; SELECT+START stops NetSurf
+mpid=""
+if command -v ctr-mouse > /dev/null 2>&1; then
+	ctr-mouse --quit-pid $nspid >> "$LOGDIR/browser.log" 2>&1 &
+	mpid=$!
+fi
+wait $nspid
 rc=$?
+[ -n "$mpid" ] && kill $mpid 2>/dev/null
 echo "browser exited ($rc)" >> "$LOGDIR/browser.log"
 exit $rc

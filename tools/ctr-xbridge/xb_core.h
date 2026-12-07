@@ -60,15 +60,14 @@ void xb_dirty_clear(struct xb_dirty *d);
 /* Map a raw absolute axis value to 0..size-1. */
 int xb_abs_map(int raw, int min, int max, int size);
 
-/* What a 3DS button does on the desktop. */
+/* What an evdev key/button does on the desktop. Generic: keyboards and
+ * mouse buttons; of the 3DS buttons only START (menu) and SELECT+START
+ * (leave) are handled here, the rest belongs to ctr-mouse / ctr-osk. */
 enum xb_action {
 	XB_ACT_NONE,
 	XB_ACT_KEY,		/* forward as an X key (evdev code + 8) */
 	XB_ACT_BUTTON,		/* X pointer button (arg) */
-	XB_ACT_WHEEL,		/* click X button arg (4/5) on press */
-	XB_ACT_MODIFIER,	/* hold an X key while pressed (arg = evdev code) */
-	XB_ACT_ESCAPE,		/* Escape key */
-	XB_ACT_SELECT,		/* keyboard/touchpad toggle, quit combo */
+	XB_ACT_SELECT,		/* quit combo */
 	XB_ACT_START,		/* run the menu command, quit combo */
 };
 

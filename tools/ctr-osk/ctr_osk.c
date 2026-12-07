@@ -29,6 +29,7 @@
 #include <unistd.h>
 
 #define OSK_UINPUT_NAME "Nintendo 3DS userspace OSK"
+#define PAD_UINPUT_NAME "Nintendo 3DS OSK trackpad"
 #define MAX_EV_FDS 4
 
 static volatile sig_atomic_t g_stop = 0;
@@ -131,6 +132,40 @@ static int setup_uinput(void)
 
 	if (ioctl(fd, UI_DEV_CREATE) < 0) {
 		fprintf(stderr, "ctr-osk: UI_DEV_CREATE failed: %s\n", strerror(errno));
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+/* Trackpad mode: a pure relative mouse so X and NetSurf treat it as one. */
+static int setup_uinput_pad(void)
+{
+	int fd = open("/dev/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		fd = open("/dev/input/uinput", O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	if (fd < 0)
+		return -1;
+	ioctl(fd, UI_SET_EVBIT, EV_KEY);
+	ioctl(fd, UI_SET_EVBIT, EV_REL);
+	ioctl(fd, UI_SET_EVBIT, EV_SYN);
+	ioctl(fd, UI_SET_KEYBIT, BTN_LEFT);
+	ioctl(fd, UI_SET_KEYBIT, BTN_RIGHT);
+	ioctl(fd, UI_SET_KEYBIT, BTN_MIDDLE);
+	ioctl(fd, UI_SET_RELBIT, REL_X);
+	ioctl(fd, UI_SET_RELBIT, REL_Y);
+	ioctl(fd, UI_SET_RELBIT, REL_WHEEL);
+
+	struct uinput_user_dev udev;
+	memset(&udev, 0, sizeof(udev));
+	snprintf(udev.name, sizeof(udev.name), "%s", PAD_UINPUT_NAME);
+	udev.id.bustype = BUS_VIRTUAL;
+	udev.id.vendor  = 0x057e;
+	udev.id.product = 0x3d52;
+	udev.id.version = 1;
+	if (write(fd, &udev, sizeof(udev)) != (ssize_t)sizeof(udev) ||
+	    ioctl(fd, UI_DEV_CREATE) < 0) {
+		fprintf(stderr, "ctr-osk: trackpad uinput failed: %s\n", strerror(errno));
 		close(fd);
 		return -1;
 	}
@@ -301,7 +336,13 @@ static int render_previews(const char *dir)
 	snprintf(p, sizeof(p), "%s/osk-status.ppm", dir);
 	if (osk_write_ppm(p, rgb) != 0) { free(rgb); return 1; }
 
-	osk_init(&st, OSK_MODE_PAD, NULL, NULL);
+	osk_init(&st, OSK_MODE_OSK, NULL, NULL);
+	osk_enable_pad(&st, NULL, NULL);
+	osk_render_rgb(&st, rgb, 0);
+	snprintf(p, sizeof(p), "%s/osk-abc-padkey.ppm", dir);
+	if (osk_write_ppm(p, rgb) != 0) { free(rgb); return 1; }
+
+	osk_set_mode(&st, OSK_MODE_PAD);
 	osk_render_rgb(&st, rgb, 0);
 	snprintf(p, sizeof(p), "%s/osk-pad.ppm", dir);
 	if (osk_write_ppm(p, rgb) != 0) { free(rgb); return 1; }
@@ -315,6 +356,7 @@ int main(int argc, char **argv)
 	OskDisplayMode mode = OSK_MODE_OSK;
 	const char *fb_override = NULL;
 	const char *pidfile = NULL;
+	bool pad = false;
 
 	for (int i = 1; i < argc; i++) {
 		if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
@@ -326,10 +368,12 @@ int main(int argc, char **argv)
 			fb_override = argv[++i];
 		} else if (strcmp(argv[i], "--pidfile") == 0 && i + 1 < argc) {
 			pidfile = argv[++i];
+		} else if (strcmp(argv[i], "--pad") == 0) {
+			pad = true;
 		} else if (strcmp(argv[i], "--render-ppm") == 0 && i + 1 < argc) {
 			return render_previews(argv[++i]);
 		} else {
-			fprintf(stderr, "usage: ctr-osk [--mode osk|status|dim] [--fb /dev/fb1] [--pidfile PATH] [--render-ppm DIR]\n");
+			fprintf(stderr, "usage: ctr-osk [--mode osk|status|dim] [--pad] [--fb /dev/fb1] [--pidfile PATH] [--render-ppm DIR]\n");
 			return 2;
 		}
 	}
@@ -353,6 +397,9 @@ int main(int argc, char **argv)
 
 	OskState st;
 	osk_init(&st, mode, uinput_emit_cb, &ufd);
+	int pfd = pad ? setup_uinput_pad() : -1;
+	if (pfd >= 0)
+		osk_enable_pad(&st, uinput_emit_cb, &pfd);
 
 	EvDev devs[MAX_EV_FDS];
 	size_t ndevs = discover_evdevs(devs, MAX_EV_FDS, &st);
@@ -465,6 +512,10 @@ int main(int argc, char **argv)
 		close(devs[i].fd);
 	ioctl(ufd, UI_DEV_DESTROY);
 	close(ufd);
+	if (pfd >= 0) {
+		ioctl(pfd, UI_DEV_DESTROY);
+		close(pfd);
+	}
 	munmap(fb_map, fb_len);
 	close(fb_fd);
 	return 0;

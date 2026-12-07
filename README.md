@@ -19,16 +19,28 @@ and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
 
 * **Console** (default): Linux text console on the top screen, userspace
   touch keyboard (`ctr-osk`) on the bottom screen.
-* **Browser**: NetSurf (framebuffer frontend) on the top screen via our own
-  libnsfb fbdev/evdev surface (`tools/nsfb-linux`), bottom screen as
-  touchpad or keyboard (SELECT toggles). Shipped as `/linux/desktop.sqfs`,
-  overlaid on `/usr` only in this mode.
+* **Browser**: NetSurf (framebuffer frontend, unpatched) on the top screen
+  via our own libnsfb fbdev/evdev surface (`tools/nsfb-linux`, plain
+  keyboard + mouse input). Shipped as `/linux/desktop.sqfs`, overlaid on
+  `/usr` only in this mode.
 * **Desktop (XFCE)** and **Desktop (IceWM)** (New 3DS only): Xfce 4.20 or
   IceWM 4.1 on Xvfb at the true 400x240 aspect, shown on the top screen by
   `tools/ctr-xbridge` (XDAMAGE copy, rotation, 2x pixels for the 800x240
-  wide mode, 3DS input via XTEST). Shipped as `/linux/xfce.sqfs`, mounted
-  on top of `desktop.sqfs` only in this mode. Old 3DS falls back to the
-  browser.
+  wide mode, keyboards and mice via XTEST). Shipped as `/linux/xfce.sqfs`,
+  mounted on top of `desktop.sqfs` only in this mode. Old 3DS falls back to
+  the browser.
+
+Input in Browser and Desktop mode is the same and generic: the **circle pad
+is a mouse** (`ctr-mouse`, a uinput mouse: A = left click, B = right click,
+X/Y = wheel, L + circle pad = scroll), the **bottom screen is the keyboard**
+(`ctr-osk`), and its optional **trackpad** (Pad key or SELECT) is a second
+mouse. A short press of **POWER** shuts down cleanly (`ctr-powerd`; on the
+desktops it opens a Power dialog); holding POWER still forces power off.
+
+**Known issue (seamless boot):** after the HOME Menu boot the kernel may only
+bring up 3 of the 4 New 3DS CPU cores ("CPU1: failed to come online"). A fix
+is in v0.4.1 but not yet confirmed on hardware. Boot with `START+POWER`
+(Luma chainloader) for all four. See [docs/HW_TEST.md](docs/HW_TEST.md).
 
 ## What this is built from
 
@@ -37,7 +49,7 @@ and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
 | kernel | Linux **v7.3.7** + the 81 3DS/WiFi commits of [Peugeot205GTI/linux-3DS](https://github.com/Peugeot205GTI/linux-3DS) (7.2-based, AR6014 WiFi by techflashYT), cherry-picked without conflicts | `patches/linux/`: NAND guard, NVRAM disabled, O= build fix, per-controller SDIO tracing |
 | loader | [Peugeot205GTI/firm_linux_loader](https://github.com/Peugeot205GTI/firm_linux_loader) | read-only FatFs, NAND sector I/O removed |
 | ARM9 side | [Peugeot205GTI/arm9linuxfw](https://github.com/Peugeot205GTI/arm9linuxfw) | deny-by-default register access (was: any register writable) |
-| userland | buildroot 2026.11, `rootfs/br2-external` | initramfs with `iw`, `wpa_supplicant`, `udhcpc`, `dropbear`, auto SD-logged WiFi test, static IP/DNS/MTU/proxy profile support, temp `/luma/agb.firm` auto-cleanup, `home` (reboot to HOME) / `bye` helpers |
+| userland | buildroot 2026.11, `rootfs/br2-external` | initramfs with `iw`, `wpa_supplicant`, `udhcpc`, `dropbear`, auto SD-logged WiFi test, static IP/DNS/MTU/proxy profile support, temp `/luma/agb.firm` auto-cleanup, `home` (reboot to HOME) / `bye` helpers, `ctr-osk` keyboard/trackpad, `ctr-mouse` (circle pad mouse), `ctr-powerd` (power button) |
 | firmware | the user's own NWM module (auto-dumped read-only by launcher, or GodMode9 fallback) | `tools/ar6014-fwextract` (on-device RAM extraction) + matching validator in `launcher/source/nwm_fw.c` |
 | CIA launcher | `launcher/` (libctru, Title ID `000400000F4C3300`) + `agb_wrapper/` (adapted from [Igor-Domin/open_agb_firm](https://github.com/Igor-Domin/open_agb_firm)) | first-run RomFS→SD installer, read-only NWM dump, read-only 3DS CFG WiFi slot auto-import (Open/WEP/WPA/WPA2, priorities, static IP/DNS/MTU/proxy), touch+button settings UI & redacted log viewer, seamless Luma3DS firmlaunch (v13.3.3 / v13.4 / v13.5) |
 
@@ -68,7 +80,7 @@ zero NAND write permissions). See [WIFI.md](WIFI.md) section 6.
 ```
 python3 -m unittest discover -s agb_wrapper -v
 make -C launcher/tests test
-make -C tools/ctr-osk test
+make -C tools/ctr-osk test            # keyboard, trackpad, circle pad mouse
 tools/nsfb-linux/run-host-test.sh <netsurf-all-3.10 source dir>
 test/qemu/run-browser-test.sh
 tools/ctr-xbridge/run-host-test.sh

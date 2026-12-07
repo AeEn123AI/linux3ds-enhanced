@@ -10,20 +10,17 @@
  * 400x240 aspect (-fbdir puts its framebuffer in a tmpfs file) and this
  * daemon copies only the damaged rectangles (XDAMAGE) to /dev/fb0, rotated
  * and with every pixel doubled horizontally. Input from evdev is injected
- * with XTEST:
+ * with XTEST, generically:
  *
- *   touchscreen    absolute pointer, finger down = left button held
- *                  (only while the bottom screen is the touchpad)
- *   circle pad     pointer motion
- *   A / R          left / right mouse button
- *   B              Escape
- *   X / Y          scroll wheel up / down
- *   L (hold)       Alt  (L + drag moves a window, like Alt + drag)
- *   D-pad          arrow keys
- *   START          applications menu (XB_START_CMD)
- *   SELECT         bottom screen: touchpad <-> ctr-osk keyboard
+ *   any keyboard   X keys (ctr-osk's uinput keyboard, the D-pad arrows, USB)
+ *   any mouse      pointer, buttons, wheel: ctr-mouse (circle pad, A = left,
+ *                  B = right, X/Y = wheel, L + circle pad = scroll) and the
+ *                  ctr-osk trackpad (Pad key / SELECT on the bottom screen)
+ *   START          applications menu (XB_START_CMD / XB_START_KEYS)
  *   SELECT+START   leave the desktop (exit status 0)
- *   any keyboard   (ctr-osk's uinput keyboard, USB) forwarded as X keys
+ *
+ * Touchscreens are not used as a pointer: the bottom screen is the ctr-osk
+ * keyboard (or its trackpad, which is a mouse).
  *
  * The VT is put into KD_GRAPHICS / K_OFF while running so neither fbcon nor
  * the shell on tty1 sees the screen or the keys.
@@ -35,11 +32,9 @@
  *   XB_ROTATE          0|cw|ccw|ud (default: cw if the fb is portrait)
  *   XB_XSCALE          1|2 (default 2 if the rotated fb is 800x240-ish)
  *   XB_TTY             VT to switch to graphics (default /dev/tty0)
- *   XB_OSK_PIDFILE     ctr-osk pid file (default /run/ctr-osk.pid)
  *   XB_START_CMD       command for START (default xfce4-popup-applicationsmenu)
  *   XB_START_KEYS      instead: evdev key codes to press for START, e.g.
  *                      "29,1" = Ctrl+Esc (IceWM start menu)
- *   XB_TOUCH           pointer|off: initial bottom screen role (default pointer)
  *   XB_FAKE_GEOM       WxHxBPP: testing, XB_FBDEV is a plain file
  */
 #define _GNU_SOURCE
@@ -78,8 +73,7 @@
 struct dev {
 	int fd;
 	char path[64];
-	bool touch;		/* ABS_X/ABS_Y + BTN_TOUCH */
-	int amin[2], amax[2];
+	bool touch;		/* touchscreen: ignored (its REL is the raw circle pad) */
 };
 
 static struct {
@@ -105,13 +99,10 @@ static struct {
 	int idle_logs;
 
 	int px, py;		/* pointer */
-	bool touch_pointer, t_down, t_seen;
-	int t_x, t_y;
 	bool sel_held, start_held, quit;
 
 	int ttyfd, old_kdmode, old_kbmode;
 	bool tty_ok;
-	const char *osk_pidfile;
 } g;
 
 static volatile sig_atomic_t g_stop;
@@ -182,20 +173,6 @@ static void on_term(int sig)
 {
 	(void)sig;
 	g_stop = 1;
-}
-
-/* ------------------------------------------------------------------ */
-/* ctr-osk: SIGUSR1 = keyboard, SIGUSR2 = touchpad card                 */
-
-static void osk_notify(bool pointer)
-{
-	FILE *f = fopen(g.osk_pidfile, "r");
-	int pid = 0;
-	if (!f)
-		return;
-	if (fscanf(f, "%d", &pid) == 1 && pid > 1)
-		kill(pid, pointer ? SIGUSR2 : SIGUSR1);
-	fclose(f);
 }
 
 /* ------------------------------------------------------------------ */
@@ -446,16 +423,8 @@ static void scan_devices(void)
 		v->fd = fd;
 		snprintf(v->path, sizeof(v->path), "%s", path);
 		if (tbit(evb, EV_ABS) && tbit(absb, ABS_X) && tbit(absb, ABS_Y) &&
-		    tbit(keyb, BTN_TOUCH)) {
+		    tbit(keyb, BTN_TOUCH))
 			v->touch = true;
-			for (int a = 0; a < 2; a++) {
-				struct input_absinfo ai;
-				memset(&ai, 0, sizeof(ai));
-				ioctl(fd, EVIOCGABS(a ? ABS_Y : ABS_X), &ai);
-				v->amin[a] = ai.minimum;
-				v->amax[a] = ai.maximum > ai.minimum ? ai.maximum : ai.minimum + 1;
-			}
-		}
 		char name[80] = "?";
 		ioctl(fd, EVIOCGNAME(sizeof(name)), name);
 		fprintf(stderr, "ctr-xbridge: input %s \"%s\"%s\n", path, name,
@@ -468,28 +437,6 @@ static void drop_device(int i)
 {
 	close(g.dev[i].fd);
 	g.dev[i] = g.dev[--g.ndev];
-}
-
-static void touch_sync(struct dev *v)
-{
-	if (!g.touch_pointer) {
-		if (g.t_down)
-			x_button(1, false);
-		g.t_down = false;
-		return;
-	}
-	int x = xb_abs_map(g.t_x, v->amin[0], v->amax[0], g.lw);
-	int y = xb_abs_map(g.t_y, v->amin[1], v->amax[1], g.lh);
-	if (g.t_seen) {
-		move_ptr(x, y);
-		if (!g.t_down) {
-			g.t_down = true;
-			x_button(1, true);
-		}
-	} else if (g.t_down) {
-		g.t_down = false;
-		x_button(1, false);
-	}
 }
 
 static void handle_key(int code, int val)
@@ -506,30 +453,10 @@ static void handle_key(int code, int val)
 	case XB_ACT_BUTTON:
 		x_button(b.arg, down);
 		break;
-	case XB_ACT_WHEEL:
-		if (down) {
-			x_button(b.arg, true);
-			x_button(b.arg, false);
-		}
-		break;
-	case XB_ACT_MODIFIER:
-		x_key(b.arg, down);
-		break;
-	case XB_ACT_ESCAPE:
-		x_key(KEY_ESC, down);
-		break;
 	case XB_ACT_SELECT:
 		g.sel_held = down;
-		if (down && g.start_held) {
+		if (down && g.start_held)
 			g.quit = true;
-		} else if (!down && !g.quit) {
-			g.touch_pointer = !g.touch_pointer;
-			if (g.t_down) {
-				x_button(1, false);
-				g.t_down = false;
-			}
-			osk_notify(g.touch_pointer);
-		}
 		break;
 	case XB_ACT_START:
 		g.start_held = down;
@@ -556,23 +483,21 @@ static bool read_dev(struct dev *v)
 			return false;	/* device gone */
 		for (size_t i = 0; i < (size_t)rd / sizeof(evs[0]); i++) {
 			const struct input_event *ev = &evs[i];
-			if (v->touch && ev->type == EV_KEY && ev->code == BTN_TOUCH) {
-				g.t_seen = ev->value != 0;
-			} else if (v->touch && ev->type == EV_ABS && ev->code == ABS_X) {
-				g.t_x = ev->value;
-			} else if (v->touch && ev->type == EV_ABS && ev->code == ABS_Y) {
-				g.t_y = ev->value;
-			} else if (v->touch && ev->type == EV_SYN && ev->code == SYN_REPORT) {
-				touch_sync(v);
+			if (v->touch) {
+				continue;	/* ctr-osk owns the touchscreen */
 			} else if (ev->type == EV_REL && ev->code == REL_X) {
 				move_ptr(g.px + ev->value, g.py);
 			} else if (ev->type == EV_REL && ev->code == REL_Y) {
 				move_ptr(g.px, g.py + ev->value);
-			} else if (ev->type == EV_REL && ev->code == REL_WHEEL && ev->value) {
-				int b = ev->value > 0 ? 4 : 5;
-				x_button(b, true);
-				x_button(b, false);
-			} else if (ev->type == EV_KEY && ev->code != BTN_TOUCH) {
+			} else if (ev->type == EV_REL && (ev->code == REL_WHEEL ||
+							  ev->code == REL_HWHEEL) && ev->value) {
+				int b = ev->code == REL_WHEEL ? (ev->value > 0 ? 4 : 5)
+							      : (ev->value > 0 ? 7 : 6);
+				for (int n = abs(ev->value); n > 0; n--) {
+					x_button(b, true);
+					x_button(b, false);
+				}
+			} else if (ev->type == EV_KEY) {
 				handle_key(ev->code, ev->value);
 			}
 		}
@@ -584,8 +509,6 @@ static bool read_dev(struct dev *v)
 int main(void)
 {
 	g.ttyfd = -1;
-	g.osk_pidfile = env_or("XB_OSK_PIDFILE", "/run/ctr-osk.pid");
-	g.touch_pointer = strcmp(env_or("XB_TOUCH", "pointer"), "off") != 0;
 	g.t0 = now_ms();
 
 	signal(SIGCHLD, SIG_IGN);
@@ -607,7 +530,6 @@ int main(void)
 	if (!getenv("XB_FAKE_GEOM"))
 		tty_setup();
 	scan_devices();
-	osk_notify(g.touch_pointer);
 	fprintf(stderr, "ctr-xbridge: fb %dx%d@%d rot=%d xscale=%d, X screen %dx%d@%d, %d input devices\n",
 		g.fb.pw, g.fb.ph, g.fb.bpp, (int)g.fb.rot, g.fb.xscale,
 		g.src.width, g.src.height, g.src.bpp, g.ndev);
@@ -678,7 +600,6 @@ int main(void)
 	}
 
 	fprintf(stderr, "ctr-xbridge: %s\n", g.quit ? "SELECT+START: leaving the desktop" : "stopped");
-	osk_notify(false);	/* bottom screen back to the keyboard */
 	tty_restore();
 	if (g.fb.mem)
 		memset(g.fb.mem, 0, g.fblen);

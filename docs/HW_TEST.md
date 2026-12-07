@@ -239,6 +239,13 @@ switches tabs, **START** boots, **B** exits):
    for a clean log flush + atomic MCU reset (`reg 0x20 = 0x04`) right back into
    Horizon SysNAND, **`bye`** (or **`poweroff`**) for clean atomic MCU power-off
    (`reg 0x20 = 0x01`), or hold **POWER** (logs sync every 2 seconds).
+7. **POWER button (new in v0.4.1):** a short press works like a PC's ACPI
+   power button: `ctr-powerd` sees `KEY_POWER` and runs
+   `/usr/sbin/power-button`, which syncs, unmounts the SD card and powers off
+   (`bye`). On the Xfce / IceWM desktop it opens a **Power** dialog instead
+   (Power off / HOME Menu / Leave desktop / Cancel); pressing POWER again
+   while it is open powers off. **Holding** POWER still forces the console
+   off in hardware (MCU), as before. Log: `/linux/logs/NNN/power.log`.
 
 ### 5. Console keyboard & button controls (`ctr-osk`)
 
@@ -296,12 +303,18 @@ on state change):
 | **White** | kernel entered (`head.S`, MMU still off) |
 | **Orange** | early kernel setup (memory, console, IRQs) |
 | **Sky blue** | devices being created (`init_machine`) |
-| **Mint** | kernel asked for the SD card: trace saved, ARM9 releases the card |
-| **Green** again | SD card handed to Linux; turns off when `S05sd` runs |
+| **Pink** | `late_initcall`, almost at userspace |
+| **Light blue / white** | userspace is running (`/init`, then `S05sd`) |
+| **Mint** | userspace asked for the SD card: trace saved, ARM9 releases the card |
+| **Green** again | SD card handed to Linux; turns off when `S05sd` has mounted it |
 
-On seamless boots the ARM9 loader keeps recording the kernel's progress and
-its early log to `/linux/boot_trace.txt` until the kernel's SD driver asks
-for the card, so even a hang with garbled screens leaves a trace.
+On seamless boots (v0.4.1+) the ARM9 loader keeps recording the kernel's
+progress and its **whole log** (24 KiB, full log level) to
+`/linux/boot_trace.txt` until userspace asks for the SD card (`S05sd`), so
+even a hang with garbled screens leaves a trace, and the trace shows whether
+userspace was reached (`/init` writes stage `0x80`, `S05sd` `0x81`). The
+kernel log is also printed on the top screen until then, which shows at a
+glance whether the top screen works.
 
 Wait ~1 minute, note the **last LED colour** and take a photo of both screens,
 then hold **POWER** for 5 seconds. Power on normally back to HOME and open
@@ -322,20 +335,24 @@ only when needed, so the RAM-loaded initramfs stays ~3.6 MB.
 * Top screen: NetSurf at 400x240 (each pixel doubled to fill the 800x240
   wide-mode panel). Home page: `BROWSER_HOME` in `config.txt`
   (default DuckDuckGo Lite). JavaScript is off (speed/RAM).
-* Bottom screen starts as a **touchpad**: tap = click, drag = scroll, the
-  pointer goes where you touch (bottom screen scaled onto the top screen).
-* **SELECT** switches the bottom screen between touchpad and keyboard
-  (tap the address bar first, then SELECT to type, SELECT again to point).
-* Buttons: **A** click, **B** back, **X/Y** scroll wheel, **L/R** page
-  up/down, **D-pad** arrows, **circle pad** moves the pointer,
-  **SELECT+START** quits back to the console.
+* NetSurf itself is unpatched (only our libnsfb Linux surface for the
+  screen); its input is plain keyboard + mouse:
+  * **circle pad = mouse** (`ctr-mouse`, a uinput mouse): **A** left click
+    (hold to drag), **B** right click, **X / Y** scroll wheel,
+    **L + circle pad** scroll in any direction.
+  * **Bottom screen = keyboard** (`ctr-osk`). Back = NetSurf's toolbar back
+    arrow (or the right-click menu).
+  * **Trackpad (optional):** tap **Pad** on the keyboard or press **SELECT**:
+    drag = move the pointer, tap = click, right strip = scroll, buttons
+    Left / Right / Keyboard at the bottom. SELECT (or Keyboard) goes back.
+  * **D-pad** arrow keys, **SELECT+START** quits back to the console.
 * WiFi connects quietly in the background in Browser mode (no test output).
 * RAM (QEMU, ARM11 MPCore, 256 MB): NetSurf ~11 MB RSS (2 MB anonymous),
   ~20 MB more page cache from the squashfs. Fits easily on New 3DS; Old
   3DS (128 MB) should also fit but is untested.
 
 ![Browser in QEMU](screenshots/browser-qemu.png)
-![Touchpad card](screenshots/osk-pad.png)
+![Trackpad](screenshots/osk-pad.png)
 
 ### 7. Desktop (Xfce or IceWM, New 3DS / New 2DS only)
 
@@ -356,14 +373,13 @@ while the desktop runs.
   off, no thumbnails, 7 pt DejaVu fonts, compact GTK theme.
 * **IceWM:** the lighter session: taskbar with start menu (terminal, files,
   browser, exit), same fonts and GTK theme.
-* **Controls (both):**
-  * bottom screen = **touchpad**: the pointer goes where you touch, finger
-    down = left button held (so you can drag)
-  * **SELECT** switches the bottom screen to the keyboard and back
-  * **circle pad** moves the pointer, **A** left click, **R** right click,
-    **B** Escape, **X/Y** scroll, **D-pad** arrow keys
-  * **L** held = Alt (L + drag moves a window that does not fit)
-  * **START** opens the apps menu
+* **Controls (both), same as the browser:**
+  * **circle pad = mouse**: **A** left click (hold to drag), **B** right
+    click, **X / Y** wheel, **L + circle pad** scroll
+  * bottom screen = **keyboard**; **Pad** key or **SELECT** = trackpad
+    (drag = move, tap = click, right strip = scroll)
+  * **D-pad** arrow keys, **START** opens the apps menu
+  * **POWER** (short press) = Power dialog; **Shut down...** in the menu too
   * **SELECT+START** (or "Exit desktop") goes back to the console
 * **Web browser** on the desktop: the same NetSurf as Browser mode, in a
   window (libnsfb's X surface).
@@ -388,29 +404,45 @@ while the desktop runs.
    tap **BOOT LINUX** (or `START+POWER` → `linux3ds_enhanced` if seamless
    boot still fails on your console).
 3. Wait up to ~2 minutes. Check: does the desktop show with the panel at
-   the bottom and correct proportions (round icons look round)? Touch,
-   SELECT keyboard, typing into Terminal, START menu, L + drag, browser.
+   the bottom and correct proportions (round icons look round)? Circle pad
+   pointer, A/B clicks, keyboard typing into Terminal, Pad trackpad, START
+   menu, browser, POWER short press (dialog, then Cancel).
 4. SELECT+START back to the console, then `desktop icewm` and repeat.
 5. Send back `/linux/logs/NNN/` (`desktop.log`, `xvfb.log`,
    `desktop-mem-*.txt`) and a photo of each desktop.
 
-### Seamless-boot test for this build (please do in this order)
+### Seamless-boot test for this build (v0.4.1, please do in this order)
+
+What changed since v0.3.0 / v0.4.0: the loader now powers the LCDs up in
+the order open_agb_firm uses (output forced black while the panels sync,
+the cause of the noise), core 1 gets a CP15 reset before it waits for
+Linux, the kernel re-points both screens at its framebuffers and logs the
+display registers, and the boot trace keeps going until userspace.
 
 1. Install the new CIA over the old one with FBI, open **linux3ds-enhanced**
-   once (it updates the SD files; the Luma payload is now
-   `linux3ds_enhanced.firm`, the old `linux3ds_wifi.firm` is removed).
+   once (it updates the SD files).
 2. *Boot* tab: **Start Screen = Console**, **Boot Mode = Shell**. Tap
    **BOOT LINUX**.
 3. Watch the LED and both screens. Expected if the fix works: loader text,
-   then the Linux console and the keyboard, LED off.
+   then kernel messages scrolling on the top screen (this build prints the
+   whole kernel log on seamless boots until the SD card is handed over),
+   then the console and the keyboard, LED off.
 4. Whatever happens, after ~1 minute (hold POWER if it hung) open the
    launcher again and send back:
    * `/linux/boot_trace.txt` and `/linux/logs/boot_trace_last.txt`
    * `/linux/logs/launcher.log`
    * the newest `/linux/logs/NNN/` folder if one was created
+     (`boot_info.txt` says `boot=seamless` and how many CPUs were online)
    * last LED colour + photo of the screens
-5. Only after that, a `START+POWER` → `linux3ds_enhanced` boot to check the
-   chainloader path still works (it should be unchanged).
+5. If the console came up: type `cat /sys/devices/system/cpu/online`
+   (`0-3` = all four cores) and `dmesg | grep ctr-` and send a photo.
+6. Only after that, a `START+POWER` → `linux3ds_enhanced` boot to check the
+   chainloader path still works (it should be unchanged; its `kmsg.log` now
+   has one `ctr-lcd chainload:` register line to compare with).
+
+**Known issue:** on seamless boots the kernel may only get 3 of the 4 New 3DS
+cores ("CPU1: failed to come online", fix attempted in v0.4.1, unconfirmed).
+Use `START+POWER` for all four.
 
 ---
 
@@ -473,7 +505,9 @@ Last Boot Log*), or copy them over FTP / PC:
 | `wpa_supplicant.log` | `wpa_supplicant` debug output (no keys/passwords) |
 | `monitor.log` | once-a-minute link status after the test completes |
 | `agb_cleanup.log` | `/luma/agb.firm` backup-restore / cleanup outcome on boot |
-| `boot_trace.txt` | snapshot of the loader's `/linux/boot_trace.txt` breadcrumbs (40 sectors: latest, seamless, chainload, kernel watcher, kernel log ring) |
+| `boot_trace.txt` | snapshot of the loader's `/linux/boot_trace.txt` breadcrumbs (56 sectors: latest, seamless, chainload, kernel watcher, kernel log ring) |
+| `boot_info.txt` | `boot=seamless` or `chainload`, kernel stage, CPUs online, uptime when the SD card was mounted |
+| `power.log` | power button presses and what was done |
 | `../boot_trace_last.txt` | the same, decoded by the launcher |
 | `../launcher.log` | redacted setup/launch diagnostics from the CIA launcher |
 
@@ -506,12 +540,16 @@ proxy auth is set), or `/linux/config.txt` (if `ROOT_PASSWORD` is set).**
 - [ ] Did typing `home` cleanly reboot back to the 3DS HOME Menu?
 - [ ] Zip of `/linux/logs/NNN/` + `/linux/logs/launcher.log` (and a photo of the
       top screen if it hung/panicked).
-- [ ] Browser mode: did NetSurf come up on the top screen? Touchpad, SELECT
-      keyboard toggle, B = back, SELECT+START quit? Did a real web page load
-      over WiFi (HTTPS)? Send `/linux/logs/NNN/browser.log`.
+- [ ] Browser mode: did NetSurf come up on the top screen? Circle pad
+      pointer, A click, B right click, X/Y scroll, L + circle pad scroll,
+      keyboard typing, Pad / SELECT trackpad, SELECT+START quit? Did a real
+      web page load over WiFi (HTTPS)? Send `/linux/logs/NNN/browser.log`.
 - [ ] Desktop mode (New 3DS): did Xfce and IceWM come up with the right
-      proportions? Touch pointer, SELECT keyboard, START menu, L + drag,
+      proportions? Circle pad pointer, keyboard, trackpad, START menu,
       terminal typing, NetSurf window, SELECT+START back to the console?
       Send `desktop.log`, `xvfb.log`, `desktop-mem-*.txt`.
+- [ ] POWER short press: console/browser powers off cleanly (SD unmounted,
+      no "Volume was not properly unmounted" next boot); desktop shows the
+      Power dialog; holding POWER still forces it off.
 - [ ] If SSH worked: `iw dev wlan0 link`, `ping -c 50 <router-ip>`, and rough
       throughput (`ssh root@<ip> 'dd if=/dev/zero bs=1k count=4096' | pv > /dev/null`).

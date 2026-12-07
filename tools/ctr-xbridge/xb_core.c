@@ -207,12 +207,6 @@ int xb_abs_map(int raw, int min, int max, int size)
 struct xb_binding xb_button_binding(int code)
 {
 	switch (code) {
-	case BTN_A:      return (struct xb_binding){ XB_ACT_BUTTON, 1 };
-	case BTN_TR:     return (struct xb_binding){ XB_ACT_BUTTON, 3 };
-	case BTN_B:      return (struct xb_binding){ XB_ACT_ESCAPE, 0 };
-	case BTN_X:      return (struct xb_binding){ XB_ACT_WHEEL, 4 };
-	case BTN_Y:      return (struct xb_binding){ XB_ACT_WHEEL, 5 };
-	case BTN_TL:     return (struct xb_binding){ XB_ACT_MODIFIER, KEY_LEFTALT };
 	case BTN_SELECT: return (struct xb_binding){ XB_ACT_SELECT, 0 };
 	case BTN_START:  return (struct xb_binding){ XB_ACT_START, 0 };
 	case BTN_LEFT:   return (struct xb_binding){ XB_ACT_BUTTON, 1 };
@@ -221,7 +215,8 @@ struct xb_binding xb_button_binding(int code)
 	default:
 		break;
 	}
-	/* ordinary keys (incl. the D-pad arrows and ctr-osk's keyboard) */
+	/* ordinary keys (incl. the D-pad arrows and ctr-osk's keyboard);
+	 * gamepad buttons (BTN_A ...) are ctr-mouse's */
 	if (code > 0 && code < BTN_MISC)
 		return (struct xb_binding){ XB_ACT_KEY, code };
 	return (struct xb_binding){ XB_ACT_NONE, 0 };

@@ -1,0 +1,18 @@
+#!/bin/sh
+# Power button: ctr-powerd turns a short press (KEY_POWER from the MCU) into
+# a clean shutdown via /usr/sbin/power-button. Holding the button still
+# powers the console off in hardware.
+. /usr/lib/linux3ds/common.sh
+PIDFILE="$STATE/ctr-powerd.pid"
+case "$1" in
+start)
+	[ -x /usr/sbin/ctr-powerd ] || exit 0
+	[ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null && exit 0
+	setsid /usr/sbin/ctr-powerd --pidfile "$PIDFILE" < /dev/null >> "$LOGDIR/power.log" 2>&1 &
+	;;
+stop)
+	[ -f "$PIDFILE" ] && kill "$(cat "$PIDFILE" 2>/dev/null)" 2>/dev/null
+	rm -f "$PIDFILE"
+	;;
+esac
+exit 0

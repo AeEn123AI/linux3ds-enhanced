@@ -2,4 +2,6 @@ config BR2_PACKAGE_CTR_OSK
 	bool "ctr-osk"
 	help
 	  Lightweight userspace on-screen touch keyboard daemon for the
-	  Nintendo 3DS bottom framebuffer (/dev/fb1) using evdev + uinput.
+	  Nintendo 3DS bottom framebuffer (/dev/fb1) using evdev + uinput,
+	  plus ctr-mouse (circle pad as a uinput mouse) and ctr-powerd
+	  (power button -> clean shutdown).

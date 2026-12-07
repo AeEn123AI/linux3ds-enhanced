@@ -9,11 +9,12 @@ cp -a "$LINUX3DS_MODULES/lib/modules/." "$TARGET_DIR/lib/modules/"
 # we log /dev/kmsg to the SD card ourselves and start dropbear on demand
 rm -f "$TARGET_DIR/etc/init.d/S01syslogd" "$TARGET_DIR/etc/init.d/S02klogd" \
       "$TARGET_DIR/etc/init.d/S50dropbear"
-chmod 755 "$TARGET_DIR/etc/init.d/S05sd" "$TARGET_DIR/etc/init.d/S15osk" \
+chmod 755 "$TARGET_DIR/init" "$TARGET_DIR/etc/init.d/S05sd" "$TARGET_DIR/etc/init.d/S15osk" \
           "$TARGET_DIR/etc/init.d/S30wifi" "$TARGET_DIR/etc/init.d/S40ssh" \
           "$TARGET_DIR/usr/sbin/wifi-test" "$TARGET_DIR/usr/sbin/wifi" \
           "$TARGET_DIR/usr/sbin/bye" "$TARGET_DIR/usr/sbin/home" \
           "$TARGET_DIR/etc/init.d/S50ui" "$TARGET_DIR/usr/sbin/desktop-mount" \
+          "$TARGET_DIR/etc/init.d/S16power" "$TARGET_DIR/usr/sbin/power-button" \
           "$TARGET_DIR/usr/bin/browser" \
           "$TARGET_DIR/usr/lib/linux3ds/redact" \
           "$TARGET_DIR/usr/share/udhcpc/default.script"

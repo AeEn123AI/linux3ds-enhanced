@@ -29,7 +29,7 @@ typedef enum {
 	OSK_MODE_OSK = 0,    /* Full touch keyboard */
 	OSK_MODE_STATUS = 1, /* Compact info card; tap screen to open keyboard */
 	OSK_MODE_DIM = 2,    /* Blank black screen; hardware shortcuts still work */
-	OSK_MODE_PAD = 3,    /* Touchpad card: touches belong to another app (browser) */
+	OSK_MODE_PAD = 3,    /* Trackpad: touches move the pointer (uinput mouse) */
 } OskDisplayMode;
 
 typedef enum {
@@ -45,6 +45,7 @@ typedef enum {
 	OSK_ACT_MOD_ALT,
 	OSK_ACT_PAGE_TOGGLE,
 	OSK_ACT_CTRL_C,      /* One-tap Ctrl+C quick interrupt */
+	OSK_ACT_PAD_TOGGLE,  /* Switch to the trackpad (only with osk_enable_pad) */
 } OskAction;
 
 typedef enum {
@@ -103,6 +104,21 @@ typedef struct {
 	bool hw_select_held;
 	bool hw_r_held;
 
+	/* SELECT tap = keyboard <-> trackpad (only if another button was not
+	 * pressed while SELECT was held, i.e. it was not a chord) */
+	bool hw_select_chord;
+	bool hw_start_held;
+
+	/* Trackpad (OSK_MODE_PAD) */
+	bool pad_enabled;
+	int pad_zone;           /* OskPadZone of the current touch */
+	int pad_last_x, pad_last_y;
+	int pad_acc_x, pad_acc_y, pad_acc_s;
+	int pad_moved;
+	uint64_t pad_down_ms;
+	OskEmitFn pemit;        /* pointer events (EV_REL / BTN_LEFT ...) */
+	void *pemit_ctx;
+
 	/* Brief status bar flash for chords/combos (e.g. "^C", "^D") */
 	char flash_text[24];
 	uint64_t flash_until_ms;
@@ -135,6 +151,27 @@ void osk_touch_sync(OskState *st, bool down, int32_t rx, int32_t ry, uint64_t no
 
 /* Feed passive EV_KEY event from 3DS hid_buttons. */
 void osk_hw_button(OskState *st, uint16_t code, int32_t value, uint64_t now_ms);
+
+/* Trackpad mode: pointer events go to emit (a uinput mouse). Adds a "Pad"
+ * key to the ABC page and lets a SELECT tap switch keyboard <-> trackpad. */
+void osk_enable_pad(OskState *st, OskEmitFn emit, void *emit_ctx);
+
+/* Trackpad zones (logical 320x240 coordinates) */
+typedef enum {
+	OSK_PZ_NONE = 0,
+	OSK_PZ_PAD,             /* drag = move, tap = left click */
+	OSK_PZ_SCROLL,          /* right strip: drag = wheel */
+	OSK_PZ_LEFT,            /* bottom buttons */
+	OSK_PZ_RIGHT,
+	OSK_PZ_KBD,
+} OskPadZone;
+#define OSK_PAD_TOP      26
+#define OSK_PAD_BOTTOM  194     /* exclusive */
+#define OSK_PAD_SCROLL_X 276    /* scroll strip from here to the right edge */
+#define OSK_PAD_TAP_MS   300u
+#define OSK_PAD_TAP_SLOP   6
+#define OSK_PAD_SCROLL_STEP 14
+OskPadZone osk_pad_zone(int x, int y);
 
 /* Switch display mode at runtime (ctr-osk: SIGUSR1 = keyboard, SIGUSR2 = touchpad). */
 void osk_set_mode(OskState *st, OskDisplayMode mode);

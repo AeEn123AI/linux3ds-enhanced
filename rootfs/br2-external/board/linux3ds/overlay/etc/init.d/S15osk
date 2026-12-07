@@ -13,7 +13,12 @@ start() {
 		osk|status|dim) ;;
 		*) mode=osk ;;
 	esac
-	setsid /usr/sbin/ctr-osk --mode "$mode" --pidfile "$PIDFILE" < /dev/null > /dev/null 2>&1 &
+	# browser / desktop: offer the trackpad (Pad key, SELECT tap)
+	pad=""
+	case "$(cfg UI_MODE console)" in
+		browser|desktop|xfce|icewm) pad=--pad ;;
+	esac
+	setsid /usr/sbin/ctr-osk --mode "$mode" $pad --pidfile "$PIDFILE" < /dev/null > /dev/null 2>&1 &
 }
 
 stop() {
