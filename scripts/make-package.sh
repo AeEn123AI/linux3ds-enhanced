@@ -42,8 +42,9 @@ done
 cp "$REPO/docs/HW_TEST.md" "$SDP/README-linux3ds-enhanced.txt"
 "$REPO/scripts/check-safety.sh" package "$SDP"
 
+BUILT=$(date -u ${SOURCE_DATE_EPOCH:+-d "@$SOURCE_DATE_EPOCH"} +%Y-%m-%dT%H:%MZ)
 {
-	echo "linux3ds-enhanced package built $(date -u +%Y-%m-%dT%H:%MZ)"
+	echo "linux3ds-enhanced package built $BUILT"
 	echo "kernel: $(cat "$KOUT/include/config/kernel.release")"
 	echo "linux:  $(git -C "$KSRC" describe --always --dirty) ($(git -C "$KSRC" log -1 --format=%s))"
 	echo "loader: $(git -C "$SRC/fll" rev-parse --short HEAD)  arm9linuxfw: $(git -C "$SRC/a9fw" rev-parse --short HEAD)"
@@ -51,5 +52,5 @@ cp "$REPO/docs/HW_TEST.md" "$SDP/README-linux3ds-enhanced.txt"
 	echo
 	(cd "$SDP" && find . -type f | sort | xargs sha256sum)
 } > "$SDP/linux/BUILD-INFO.txt"
-(cd "$SDP" && rm -f ../linux3ds-enhanced-sd.zip && zip -q -r ../linux3ds-enhanced-sd.zip .)
+(cd "$SDP" && l3ds_zip ../linux3ds-enhanced-sd.zip)
 ls -l "$P/linux3ds-enhanced-sd.zip"

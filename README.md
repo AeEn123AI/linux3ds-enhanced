@@ -25,6 +25,7 @@ and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
 * Synthetic AGB_FIRM firmlaunch wrapper notes: [agb_wrapper/README.md](agb_wrapper/README.md)
 * Launcher screenshots (`azahar_*.png` captured in Azahar; `menu_*.png` full 400×480 dual-screen renders from `ui_menu.c`): [docs/screenshots/](docs/screenshots/)
 * Later phases: [ROADMAP.md](ROADMAP.md)
+* CI and how release zips are built and verified: [docs/CI.md](docs/CI.md)
 
 ## Boot modes
 
@@ -80,6 +81,10 @@ scripts/build-boot.sh         # Luma payload + arm9linuxfw
 scripts/make-package.sh       # package/linux3ds-enhanced-sd.zip  (manual fallback)
 scripts/build-launcher.sh     # package/linux3ds-enhanced-cia.zip (seamless CIA)
 ```
+
+Release zips are built by GitHub Actions from the same scripts (Debian 12 and
+devkitARM containers, pinned sources); see [docs/CI.md](docs/CI.md). Host unit
+tests: `ci/unit-tests.sh`.
 
 Every step runs `scripts/check-safety.sh`, which **fails the build** if
 anything could reach the eMMC (NAND) or NVRAM flash — including launcher ELF

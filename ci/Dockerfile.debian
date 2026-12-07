@@ -1,0 +1,16 @@
+# Build environment for everything except the Horizon CIA launcher:
+# kernel, buildroot rootfs/squashfs, firm_linux_loader and arm9linuxfw.
+# Debian 12 (bookworm), the same distribution the project is developed on;
+# the arm-none-eabi 12.2 here builds the ARM9 loader bit-for-bit the same as
+# the hardware-tested v0.4.x builds.
+FROM debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+COPY debian-packages.sh /tmp/debian-packages.sh
+RUN sh /tmp/debian-packages.sh
+# Run as the CI runner's uid so bind-mounted files stay owned by it
+# (buildroot also refuses some steps as root).
+ARG UID=1001
+ARG GID=1001
+RUN groupadd -g "$GID" builder 2>/dev/null || true; \
+	useradd -m -u "$UID" -g "$GID" builder
+USER builder
+ENV LANG=C.UTF-8

@@ -10,7 +10,7 @@ set -euo pipefail
 
 export DEVKITPRO="${DEVKITPRO:-/opt/devkitpro}"
 export DEVKITARM="${DEVKITARM:-$DEVKITPRO/devkitARM}"
-export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:/tmp/linux3ds-tools:$PATH"
+export PATH="$DEVKITARM/bin:$DEVKITPRO/tools/bin:$PATH:/tmp/linux3ds-tools"
 
 command -v arm-none-eabi-gcc >/dev/null || { echo "devkitARM missing" >&2; exit 1; }
 command -v makerom >/dev/null || { echo "makerom missing (add to PATH or /tmp/linux3ds-tools)" >&2; exit 1; }
@@ -103,12 +103,14 @@ mkdir -p "$CIAP"
 cp "$REPO/launcher/linux3ds_launcher.cia" "$CIAP/linux3ds-enhanced.cia"
 cp "$REPO/docs/HW_TEST.md" "$CIAP/README-linux3ds-enhanced.txt"
 {
-	echo "linux3ds-enhanced seamless CIA package built $(date -u +%Y-%m-%dT%H:%MZ)"
+	echo "linux3ds-enhanced seamless CIA package built $(date -u ${SOURCE_DATE_EPOCH:+-d "@$SOURCE_DATE_EPOCH"} +%Y-%m-%dT%H:%MZ)"
 	echo "bundle: $BUNDLE_VER"
 	echo "title_id: 000400000F4C3300 (UniqueId 0xF4C33, ProductCode CTR-P-LNX3)"
 	echo "supported_luma_seamless: v13.3.3 (55d694fb), v13.4 (b3282131), v13.5 (a50bf165)"
 	echo "agb_o3ds.firm sha256: $(sha256sum "$AGB_OUT/agb_o3ds.firm" | cut -d' ' -f1)"
 	echo "agb_n3ds.firm sha256: $(sha256sum "$AGB_OUT/agb_n3ds.firm" | cut -d' ' -f1)"
+	echo "linux3ds_launcher.elf sha256: $(sha256sum "$REPO/launcher/linux3ds_launcher.elf" | cut -d' ' -f1)"
+	echo "(the .cia wrapper itself is not bit-reproducible: makerom randomises part of it; see docs/CI.md)"
 	echo
 	(cd "$CIAP" && sha256sum linux3ds-enhanced.cia README-linux3ds-enhanced.txt)
 	echo
@@ -117,5 +119,5 @@ cp "$REPO/docs/HW_TEST.md" "$CIAP/README-linux3ds-enhanced.txt"
 } > "$CIAP/BUILD-INFO-CIA.txt"
 
 "$REPO/scripts/check-safety.sh" cia-package "$CIAP"
-(cd "$CIAP" && rm -f ../linux3ds-enhanced-cia.zip && zip -q -r ../linux3ds-enhanced-cia.zip .)
+(cd "$CIAP" && l3ds_zip ../linux3ds-enhanced-cia.zip)
 ls -lh "$REPO/package/linux3ds-enhanced-cia.zip" "$CIAP/linux3ds-enhanced.cia"

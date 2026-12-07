@@ -1,0 +1,127 @@
+# Per-push / per-PR checks: NAND safety gates on every part that can be
+# built in a few minutes, plus the host unit tests. The full rootfs build and
+# the QEMU boots take hours, so they live in qemu-tests.yml (manual).
+name: CI
+
+on:
+  push:
+    branches: [main, seamless, ci]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DEBIAN_IMAGE: debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+  DEVKITARM_IMAGE: devkitpro/devkitarm:20260610@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5
+
+jobs:
+  unit-tests:
+    name: Host unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Debian packages
+        run: sh ci/debian-packages.sh
+      - name: Run host unit tests
+        run: ci/unit-tests.sh
+
+  safety-boot:
+    name: Safety - ARM9 loader, arm9linuxfw, AGB wrappers, SD template
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+    env:
+      SRC: /tmp/l3ds/src
+      OUT: /tmp/l3ds/out
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Debian packages
+        run: sh ci/debian-packages.sh
+      - name: Fetch loader sources (pinned + patches/)
+        run: |
+          git config --global --add safe.directory '*'
+          scripts/fetch-sources.sh boot
+      - name: Build loader + arm9linuxfw (runs check-safety loader/arm9fw)
+        run: scripts/build-boot.sh
+      - name: AGB wrappers (check-safety agb-wrapper)
+        run: |
+          python3 agb_wrapper/build_agb_wrapper.py --firm "$OUT/boot/linux3ds_enhanced.firm" --output-dir "$OUT/agb"
+          scripts/check-safety.sh agb-wrapper "$OUT/boot/linux3ds_enhanced.firm" "$OUT/agb/agb_o3ds.firm" "$OUT/agb/agb_n3ds.firm"
+      - name: SD template (check-safety package)
+        run: scripts/check-safety.sh package sd-template
+      - name: Checksums
+        run: sha256sum "$OUT"/boot/* "$OUT"/agb/*.firm
+
+  safety-kernel:
+    name: Safety - kernel config + device trees
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container: debian:bookworm-20261123@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75
+    env:
+      SRC: /tmp/l3ds/src
+      OUT: /tmp/l3ds/out
+      LINUX3DS_CCACHE: "1"
+      CCACHE_DIR: /tmp/l3ds/ccache-kernel
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Debian packages
+        run: sh ci/debian-packages.sh
+      - name: Restore kernel ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/l3ds/ccache-kernel
+          key: ccache-kernel-ci-${{ github.run_id }}
+          restore-keys: ccache-kernel-ci-
+      - name: Fetch kernel sources (v7.3.7 + pinned linux-3DS commits + patches/)
+        run: |
+          git config --global --add safe.directory '*'
+          scripts/fetch-sources.sh linux
+      - name: Build kernel (runs check-safety kconfig + dtb)
+        run: JOBS=$(nproc) scripts/build-kernel.sh
+      - name: ccache stats
+        run: ccache -s
+      - name: Save kernel ccache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/l3ds/ccache-kernel
+          key: ccache-kernel-ci-${{ github.run_id }}
+
+  safety-launcher:
+    name: Safety - Horizon launcher ELF, source, RSF
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: devkitpro/devkitarm:20260610@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install python3
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends python3
+      - name: Toolchain versions
+        run: |
+          arm-none-eabi-gcc --version | head -n1
+          dkp-pacman -Q devkitARM libctru 3dstools 2>/dev/null || ls /opt/devkitpro
+      - name: Build launcher ELF
+        run: make -C launcher -j"$(nproc)"
+      - name: check-safety launcher
+        run: scripts/check-safety.sh launcher launcher/linux3ds_launcher.elf launcher/source launcher/assets/cia.rsf
+      - name: Checksums
+        run: sha256sum launcher/linux3ds_launcher.elf launcher/linux3ds_launcher.3dsx

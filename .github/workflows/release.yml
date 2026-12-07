@@ -1,0 +1,193 @@
+# Release build: everything from public, pinned sources on GitHub's runners.
+#
+#   tag push v*        -> build, then publish a (pre-)release with
+#                         linux3ds-enhanced-sd.zip, linux3ds-enhanced-cia.zip
+#                         and SHA256SUMS
+#   workflow_dispatch  -> same build, artifacts only (no release)
+#
+# See docs/CI.md for what is cached and how to verify a release.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  linux:
+    name: Kernel, rootfs, loader, SD package (Debian 12 container)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk space
+        run: |
+          df -h / /mnt || true
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell \
+            /usr/share/swift /usr/local/julia* || true
+          sudo docker image prune -af >/dev/null || true
+          df -h / /mnt || true
+      - name: Pick a work dir
+        run: |
+          # The runner's /mnt disk usually has far more room than /.
+          if [ -d /mnt ] && [ "$(df --output=avail -B1G /mnt | tail -n1)" -gt 40 ]; then
+            W=/mnt/l3ds
+          else
+            W=$HOME/l3ds
+          fi
+          sudo mkdir -p "$W/cache" && sudo chown -R "$(id -u):$(id -g)" "$W"
+          echo "W=$W" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Restore buildroot downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dl
+        with:
+          path: ${{ env.W }}/cache/dl
+          key: br-dl-${{ hashFiles('scripts/fetch-sources.sh', 'rootfs/br2-external/configs/*', 'rootfs/br2-external/package/**') }}
+          restore-keys: br-dl-
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.W }}/cache/ccache-kernel
+            ${{ env.W }}/cache/ccache-br
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-
+      - name: Build (fetch-sources, kernel, rootfs, loader, make-package)
+        run: ci/run-in-debian.sh "$W" ci/build-linux.sh release
+      - name: Save buildroot downloads
+        if: always() && steps.dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.W }}/cache/dl
+          key: br-dl-${{ hashFiles('scripts/fetch-sources.sh', 'rootfs/br2-external/configs/*', 'rootfs/br2-external/package/**') }}
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.W }}/cache/ccache-kernel
+            ${{ env.W }}/cache/ccache-br
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Check SD package layout and print checksums
+        run: |
+          ci/check-layout.sh sd "$W/artifacts/linux3ds-enhanced-sd.zip"
+          unzip -p "$W/artifacts/linux3ds-enhanced-sd.zip" linux/BUILD-INFO.txt
+          sha256sum "$W/artifacts/linux3ds-enhanced-sd.zip"
+          cat "$W/artifacts/timings.txt"
+          df -h "$W"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux
+          path: |
+            ${{ env.W }}/artifacts/linux3ds-enhanced-sd.zip
+            ${{ env.W }}/artifacts/kernel.release
+            ${{ env.W }}/artifacts/kernel.config
+            ${{ env.W }}/artifacts/buildroot.config
+            ${{ env.W }}/artifacts/timings.txt
+          if-no-files-found: error
+
+  launcher:
+    name: Horizon CIA launcher (devkitARM container)
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    container: devkitpro/devkitarm:20260610@sha256:116afba8df8453961de2936ffab20dd441edf4d682856c1ec8b0e53d7ed0bbf5
+    env:
+      OUT: /tmp/l3ds/out
+      TOOLS: /tmp/l3ds/tools/bin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install host packages
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
+            python3 zip unzip git make g++ ca-certificates
+          git config --global --add safe.directory '*'
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Toolchain versions
+        run: |
+          arm-none-eabi-gcc --version | head -n1
+          dkp-pacman -Q devkitARM libctru 3dstools 2>/dev/null || true
+      - name: Build makerom + bannertool (pinned sources)
+        run: JOBS=$(nproc) ci/build-3ds-tools.sh "$TOOLS"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux
+          path: /tmp/l3ds/linux
+      - name: Unpack the SD package
+        run: |
+          rm -rf package/sd && mkdir -p package/sd "$OUT/kernel/include/config"
+          unzip -q /tmp/l3ds/linux/linux3ds-enhanced-sd.zip -d package/sd
+          cp /tmp/l3ds/linux/kernel.release "$OUT/kernel/include/config/"
+      - name: Build CIA + package (runs check-safety launcher/agb-wrapper/cia-package)
+        run: PATH="$TOOLS:$PATH" scripts/build-launcher.sh
+      - name: Check CIA package layout and print checksums
+        run: |
+          ci/check-layout.sh cia package/linux3ds-enhanced-cia.zip
+          cat package/cia/BUILD-INFO-CIA.txt
+          sha256sum package/linux3ds-enhanced-cia.zip
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cia
+          path: package/linux3ds-enhanced-cia.zip
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, launcher]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist-in
+      - name: Collect assets + SHA256SUMS
+        run: |
+          mkdir dist
+          cp dist-in/linux/linux3ds-enhanced-sd.zip dist-in/cia/linux3ds-enhanced-cia.zip dist/
+          (cd dist && sha256sum linux3ds-enhanced-cia.zip linux3ds-enhanced-sd.zip > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Create pre-release and upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "Built from source by GitHub Actions: $RUN_URL"
+            echo "Commit: ${GITHUB_SHA}"
+            echo
+            echo "Pre-release: not tested on real hardware unless noted below. See docs/CI.md for how to verify these files."
+            echo
+            echo '```'
+            cat dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          # Every v0.4.x build so far is a pre-release; -rc/-test/etc tags are too.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" != true ]; then
+              echo "release $TAG already exists and is published; not touching it" >&2
+              exit 1
+            fi
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* --verify-tag --prerelease \
+              --title "linux3ds-enhanced $TAG" --notes-file notes.md
+          fi

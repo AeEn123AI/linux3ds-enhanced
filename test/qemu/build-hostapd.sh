@@ -8,8 +8,10 @@ BOUT="$OUT/buildroot"
 CC="$BOUT/host/bin/arm-linux-gcc"
 SYSROOT=$(ls -d "$BOUT"/host/*/sysroot | head -n1)
 VER=2.12
+SHA256=f43502561c28ba47ab77e18e1a973d07361c68cc8b14178e619bd5796b70eabd
 TARBALL="$SRC/dl-hostapd/hostapd-$VER.tar.gz"
 [ -f "$TARBALL" ] || { mkdir -p "$SRC/dl-hostapd"; curl -sSfL -o "$TARBALL" "https://w1.fi/releases/hostapd-$VER.tar.gz"; }
+echo "$SHA256  $TARBALL" | sha256sum -c --quiet || { echo "hostapd tarball checksum mismatch" >&2; exit 1; }
 W="$OUT/hostapd-test"
 rm -rf "$W"; mkdir -p "$W/src"; tar xzf "$TARBALL" -C "$W/src" --strip-components=1
 cat > "$W/src/hostapd/.config" <<CFG

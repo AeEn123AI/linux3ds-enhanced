@@ -1,0 +1,108 @@
+# QEMU boot tests of the real initramfs + squashfs images (README "Tests").
+# Manual only: it needs the full buildroot build first (about 1 h with warm
+# caches, several hours cold), which is too slow for every push. Running it
+# on main also warms the caches that tag builds (release.yml) can restore.
+name: QEMU tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci-qemu]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build rootfs + QEMU kernel + test hostapd
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell \
+            /usr/share/swift /usr/local/julia* || true
+          sudo docker image prune -af >/dev/null || true
+      - name: Pick a work dir
+        run: |
+          if [ -d /mnt ] && [ "$(df --output=avail -B1G /mnt | tail -n1)" -gt 40 ]; then
+            W=/mnt/l3ds
+          else
+            W=$HOME/l3ds
+          fi
+          sudo mkdir -p "$W/cache" && sudo chown -R "$(id -u):$(id -g)" "$W"
+          echo "W=$W" >> "$GITHUB_ENV"
+          echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Restore buildroot downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: dl
+        with:
+          path: ${{ env.W }}/cache/dl
+          key: br-dl-${{ hashFiles('scripts/fetch-sources.sh', 'rootfs/br2-external/configs/*', 'rootfs/br2-external/package/**') }}
+          restore-keys: br-dl-
+      - name: Restore ccache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.W }}/cache/ccache-kernel
+            ${{ env.W }}/cache/ccache-br
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-linux-
+      - name: Build
+        run: ci/run-in-debian.sh "$W" ci/build-linux.sh qemu
+      - name: Save buildroot downloads
+        if: always() && steps.dl.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ env.W }}/cache/dl
+          key: br-dl-${{ hashFiles('scripts/fetch-sources.sh', 'rootfs/br2-external/configs/*', 'rootfs/br2-external/package/**') }}
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ env.W }}/cache/ccache-kernel
+            ${{ env.W }}/cache/ccache-br
+          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
+      - run: cat "$W/artifacts/timings.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-out
+          path: ${{ env.W }}/artifacts/qemu-out
+          if-no-files-found: error
+          retention-days: 7
+
+  test:
+    name: QEMU ${{ matrix.test }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [main, browser, xfce, icewm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qemu-out
+          path: ${{ runner.temp }}/l3ds/out
+      - name: Run test
+        run: ci/run-in-debian.sh "$RUNNER_TEMP/l3ds" ci/qemu-test.sh ${{ matrix.test }}
+      - name: Upload logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qemu-${{ matrix.test }}-logs
+          path: |
+            ${{ runner.temp }}/l3ds/out/qemu-*/
+            !${{ runner.temp }}/l3ds/out/qemu-*/*.img
+            !${{ runner.temp }}/l3ds/out/qemu-*/*.gz
+          if-no-files-found: ignore
+          retention-days: 14
