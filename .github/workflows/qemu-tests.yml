@@ -1,13 +1,11 @@
 # QEMU boot tests of the real initramfs + squashfs images (README "Tests").
-# Manual only: it needs the full buildroot build first (about 1 h with warm
-# caches, several hours cold), which is too slow for every push. Running it
+# Manual only: it needs the full buildroot build first (~64 min cold, 30-55
+# min with warm caches), which is too slow for every push. Running it
 # on main also warms the caches that tag builds (release.yml) can restore.
 name: QEMU tests
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ci-qemu]
 
 permissions:
   contents: read

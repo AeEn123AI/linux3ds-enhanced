@@ -9,14 +9,30 @@ from the user's own console at runtime, see [HW_TEST.md](HW_TEST.md)).
 
 | workflow | trigger | what it does | time |
 |---|---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | push to `main` / `seamless`, every PR, manual | host unit tests; NAND safety gates (`scripts/check-safety.sh`) on the ARM9 loader, arm9linuxfw, AGB wrappers, SD template, kernel `.config` + DTBs, launcher ELF/source/RSF | ~10-25 min |
-| [`release.yml`](../.github/workflows/release.yml) | tag push `v*` (manual run = build only, no release) | full build → `linux3ds-enhanced-sd.zip`, `linux3ds-enhanced-cia.zip`, `SHA256SUMS` attached to a **pre-release** for the tag | see below |
-| [`qemu-tests.yml`](../.github/workflows/qemu-tests.yml) | manual only | full build, then the four QEMU tests (`run-test.sh`, `run-browser-test.sh`, `run-desktop-test.sh xfce` / `icewm`) in parallel; logs + screenshots as artifacts | build + ~30 min |
+| [`ci.yml`](../.github/workflows/ci.yml) | push to `main` / `seamless`, every PR, manual | host unit tests; NAND safety gates (`scripts/check-safety.sh`) on the ARM9 loader, arm9linuxfw, AGB wrappers, SD template, kernel `.config` + DTBs, launcher ELF/source/RSF | ~15 min (kernel job 13.5 min cold) |
+| [`release.yml`](../.github/workflows/release.yml) | tag push `v*` (manual run = build only, no release) | full build → `linux3ds-enhanced-sd.zip`, `linux3ds-enhanced-cia.zip`, `SHA256SUMS` attached to a **pre-release** for the tag | 78 min cold, ~35 min with warm caches |
+| [`qemu-tests.yml`](../.github/workflows/qemu-tests.yml) | manual only | full build, then the four QEMU tests (`run-test.sh`, `run-browser-test.sh`, `run-desktop-test.sh xfce` / `icewm`) in parallel; logs + screenshots as artifacts | build (64 min cold, 54 min warm) + 5-9 min per test |
 
 The QEMU tests are manual because they need the full buildroot rootfs
-(Xorg, GTK 3, Xfce, NetSurf), which takes hours on a cold cache. That is
-too slow for every push, but it fits in one 6-hour runner job. The four
-tests then run on separate runners.
+(Xorg, GTK 3, Xfce, NetSurf), which takes about an hour cold and 30-50
+minutes with warm caches. That is too slow for every push, but far inside the
+6-hour job limit. The four tests then run on separate runners.
+
+Measured on `ubuntu-24.04` (4 vCPU) for the first test runs:
+
+| step | cold | warm caches |
+|---|---|---|
+| fetch-sources (git clones) | 3.4 min | 2.8 min |
+| 3DS kernel | 5.3 min | 19 s |
+| buildroot rootfs + squashfs | 49 min | 26-42 min (60% ccache hits) |
+| loader + arm9linuxfw + make-package | < 10 s | < 10 s |
+| CIA job (incl. building makerom/bannertool) | 1 min | 1 min |
+| whole release workflow | 78 min | ~35 min |
+
+Disk: the build uses about 16 GB. The current `ubuntu-24.04` image has a
+145 GB root disk with ~88 GB free, so space is not tight. The job still
+removes the preinstalled SDKs and uses `/mnt` when that is a separate disk
+with > 40 GB free, in case GitHub goes back to the older 14 GB-free layout.
 
 ### Build environment
 
@@ -111,19 +127,23 @@ attributes). `fetch-sources.sh` gives its cherry-picks/`git am` commits a
 fixed committer date, so the kernel release string
 (`7.3.7-00089-g<hash>`) is the same on every fresh fetch.
 
-Expected to be bit-for-bit the same on a rebuild of the same commit:
+Measured by building the same commit twice on GitHub (cold, then warm
+caches). These came out **bit-for-bit identical**:
 
-* `linux3ds_enhanced.firm`, `arm9linuxfw.bin` (checked against v0.4.1)
-* the DTBs, `config.txt`, `wpa_supplicant.conf.example`, the GM9 script, README
-* the launcher ELF (two local rebuilds gave the same hash)
-* very likely `zImage` (same compiler, timestamp, user, host and source)
+* `linux3ds_enhanced.firm`, `arm9linuxfw.bin` (also identical to v0.4.1)
+* `zImage`
+* `xfce.sqfs`
+* `config.txt`, `wpa_supplicant.conf.example`, the GM9 script, README
+* the launcher ELF (also checked with two local rebuilds)
 
 Not bit-for-bit (yet):
 
-* **`initramfs.cpio.gz` and the `.sqfs` contents:** buildroot's
-  `BR2_REPRODUCIBLE` is off, so file mtimes and a few embedded build
-  paths/dates in packages vary. Turning it on is the next step, but it
+* **`initramfs.cpio.gz` and `desktop.sqfs`:** buildroot's
+  `BR2_REPRODUCIBLE` is off, so a few files in these differ between builds
+  (mtimes and embedded build dates). Turning it on is the next step, but it
   changes the rootfs and needs a QEMU + hardware test round first.
+* **The DTBs** only differ because `make-package.sh` writes the initramfs
+  size into `/chosen/linux,initrd-end`. They follow the initramfs.
 * **The `.cia` wrapper:** makerom puts some random bytes in each CIA it
   builds (about 600 bytes differ between two runs with identical inputs).
   Compare the launcher ELF hash and the RomFS manifest in

@@ -5,7 +5,7 @@ name: CI
 
 on:
   push:
-    branches: [main, seamless, ci]
+    branches: [main, seamless]
   pull_request:
   workflow_dispatch:
 
