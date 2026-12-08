@@ -12,6 +12,7 @@
  * archives are NEVER referenced. Only the SD card output path is written.
  */
 #include "nwm_fw.h"
+#include "crypto_util.h"
 #include "sd_install.h"
 
 #include <stdio.h>
@@ -291,13 +292,26 @@ int l3ds_nwm_validate_ncch(const uint8_t *raw, size_t raw_len, L3dsNwmInfo *info
 			ncand++;
 		}
 	}
-	free(code);
 
 	if (ncand != 1) {
+		free(code);
 		snprintf(info->error, sizeof(info->error),
 			 "found %d firmware literal pools (expected 1)", ncand);
 		return -1;
 	}
+
+	{
+		uint8_t d[L3DS_SHA256_LEN];
+		L3dsSha256Ctx c;
+		l3ds_sha256(code, code_len, d);
+		l3ds_hex_encode(d, sizeof(d), info->code_sha256);
+		l3ds_sha256_init(&c);
+		for (int i = 0; i < 4; i++)
+			l3ds_sha256_update(&c, code + found[i].off, found[i].len);
+		l3ds_sha256_final(&c, d);
+		l3ds_hex_encode(d, sizeof(d), info->fw_sha256);
+	}
+	free(code);
 
 	info->valid = true;
 	snprintf(info->layout_name, sizeof(info->layout_name), "%s", found_layout);
@@ -1036,6 +1050,22 @@ static int try_dump_nwm_title(u64 title_id, bool kext, u64 t0,
 }
 #endif
 
+const char *l3ds_nwm_result_hint(uint32_t res)
+{
+	/* Decoded from the Result bit fields (level/summary/module/description,
+	 * 3dbrew "Error codes"); the meanings are what we saw on retail HW. */
+	switch (res) {
+	case 0: return "ok";
+	case 0xE0E046BEu: return "FS InvalidArgument/702 invalid path: no ExHeader/NCCH-header path via fs:USER";
+	case 0xE0C046F9u: return "FS NotSupported/761 IncorrectExeFSReadSize: .code not readable via fs:USER (FSPXI only)";
+	case 0xD0401834u: return "OS WouldBlock/52: service port full, no free session (non-blocking srv)";
+	case 0xD8E007F7u: return "not attempted / not found";
+	case 0xD8E06406u: return "SRV/6 access denied: service not in our ExHeader";
+	case 0xC8804478u: return "FS NotFound/120: title or file not found / short read";
+	default: return "unknown";
+	}
+}
+
 void l3ds_nwm_set_log_dir(const char *sd_linux_dir)
 {
 #ifdef __3DS__
@@ -1121,6 +1151,7 @@ int l3ds_nwm_dump_from_horizon(bool is_new3ds, const char *out_path,
 		       (unsigned long long)tids[i], check.source,
 		       check.layout_name, check.code_size, ncch_len,
 		       check.container_size, (unsigned long long)elapsed_ms(t0));
+		NWMLOG("nwm: sha256 code=%s fw=%s", check.code_sha256, check.fw_sha256);
 		if (info)
 			*info = check;
 		return 0;
@@ -1137,6 +1168,9 @@ int l3ds_nwm_dump_from_horizon(bool is_new3ds, const char *out_path,
 				 (unsigned long)(last_tid & 0xFFFFFFFFu),
 				 (unsigned long)last_rc, (unsigned long)last_re);
 		}
+		NWMLOG("nwm: failed: code=%08lX (%s) exh=%08lX (%s)",
+		       (unsigned long)last_rc, l3ds_nwm_result_hint((uint32_t)last_rc),
+		       (unsigned long)last_re, l3ds_nwm_result_hint((uint32_t)last_re));
 	}
 	return -1;
 #else

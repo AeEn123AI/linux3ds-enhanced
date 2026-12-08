@@ -20,6 +20,12 @@ typedef struct {
 	size_t container_size;    /* resulting AR6014FW container size */
 	uint64_t title_id;        /* from NCCH program ID if present */
 	char source[32];          /* e.g. "fs:USER(t2)+Loader" */
+	/* sha256 (hex) of the decompressed .code and of the four firmware
+	 * blobs concatenated in blob_sizes order: what Linux actually loads.
+	 * The fw hash is the one to compare between dump routes (launcher vs
+	 * GodMode9): .app files can differ in header/padding/compression. */
+	char code_sha256[65];
+	char fw_sha256[65];
 	char error[128];
 } L3dsNwmInfo;
 
@@ -66,6 +72,8 @@ int l3ds_nwm_build_ncch(const uint8_t *raw_ncch_hdr,
  * k11_extension is detected).
  * Returns 0 on success, -1 on failure (populates info->error with hex Result). */
 void l3ds_nwm_set_log_dir(const char *sd_linux_dir);
+/* Short human-readable meaning of a Horizon Result seen during the dump. */
+const char *l3ds_nwm_result_hint(uint32_t res);
 int l3ds_nwm_dump_from_horizon(bool is_new3ds, const char *out_path,
 			       L3dsNwmInfo *info);
 

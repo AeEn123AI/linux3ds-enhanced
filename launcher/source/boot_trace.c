@@ -60,6 +60,10 @@ const char *l3ds_kstage_name(unsigned st)
 	case 0x70: return "late_initcall (almost at userspace)";
 	case 0x80: return "userspace: /init started";
 	case 0x81: return "userspace: S05sd asking for the SD card";
+	case 0x82: return "userspace: SD block device present, mounting";
+	case 0x83: return "userspace: SD mounted (ARM9 watcher released)";
+	case 0x8E: return "userspace: SD block device never appeared";
+	case 0x8F: return "userspace: SD mount failed, card given back to ARM9";
 	default:
 		if ((st & 0xFFu) > 0x81u && (st & 0xFFu) <= 0xEFu)
 			return "userspace step";
@@ -133,6 +137,19 @@ int l3ds_boot_trace_decode(const char *img, size_t len, char *out, size_t out_ca
 			unsigned st = parse_hex_field(line, "kstage=", &f);
 			appendf(out, out_cap, &pos, "  -> kernel reached: %s", l3ds_kstage_name(st));
 			appendf(out, out_cap, &pos, "%s\n", (st & 0x80000000u) ? " (PANIC)" : "");
+			unsigned w2 = parse_hex_field(line, "w2=", &f);
+			if (f && w2) {
+				/* W2_ST_* from firm_linux_loader linux_config.h */
+				char w2s[96];
+				snprintf(w2s, sizeof(w2s), "%s%s%s%s%s%s",
+					 (w2 & 0x01u) ? " waiting" : "",
+					 (w2 & 0x02u) ? " retook-SD" : "",
+					 (w2 & 0x04u) ? " SD-reinit-FAILED" : "",
+					 (w2 & 0x08u) ? " saw-panic" : "",
+					 (w2 & 0x10u) ? " exited" : "",
+					 (w2 & 0x20u) ? " kernel-gave-SD-back" : "");
+				appendf(out, out_cap, &pos, "  -> ARM9 phase 2:%s\n", w2s);
+			}
 			if (summary && summary_cap)
 				snprintf(summary, summary_cap, "seamless kernel stage 0x%02X: %s%s",
 					 st & 0xFFu, l3ds_kstage_name(st),

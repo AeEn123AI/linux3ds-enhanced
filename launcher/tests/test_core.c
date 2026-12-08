@@ -468,6 +468,15 @@ static void test_nwm_build_and_validate(void)
 	}
 	assert(info2.valid && info2.title_id == L3DS_TID_NWM_N3DS_SAFE);
 	assert(info2.container_size == info.container_size);
+	/* v0.4.2: hashes used to compare launcher vs GodMode9 dumps */
+	assert(strlen(info.fw_sha256) == 64 && strlen(info.code_sha256) == 64);
+	assert(strcmp(info.fw_sha256, info2.fw_sha256) == 0);
+	assert(strcmp(info.code_sha256, info2.code_sha256) == 0);
+	assert(strcmp(info.fw_sha256, info.code_sha256) != 0);
+	assert(strstr(l3ds_nwm_result_hint(0xE0C046F9u), "761") != NULL);
+	assert(strstr(l3ds_nwm_result_hint(0xE0E046BEu), "702") != NULL);
+	assert(strstr(l3ds_nwm_result_hint(0xD0401834u), "WouldBlock") != NULL);
+	assert(strcmp(l3ds_nwm_result_hint(0x12345678u), "unknown") == 0);
 
 	/* Clearing NoCrypto bit must fail validation */
 	rebuilt[0x18F] &= ~0x04u;
@@ -728,6 +737,12 @@ static void test_boot_trace_roundtrip(void)
 	put_slot(img, 3, "watch=final ms=10 kstage=80000050 hist=0\n");
 	assert(l3ds_boot_trace_decode(img, len, out, 32768, summary, sizeof(summary)) > 0);
 	assert(strstr(summary, "PANIC") != NULL);
+	/* v0.4.2 phase 2: SD mount failed, card given back, ARM9 retook it */
+	put_slot(img, 3, "watch=phase2 ms=9000 kstage=8F hist=0 w2=23/47495645 c1=1 sgi=0\n");
+	assert(l3ds_boot_trace_decode(img, len, out, 32768, summary, sizeof(summary)) > 0);
+	assert(strstr(summary, "given back to ARM9") != NULL);
+	assert(strstr(out, "retook-SD") != NULL && strstr(out, "kernel-gave-SD-back") != NULL);
+	assert(strstr(out, "SD-reinit-FAILED") == NULL);
 	free(img); free(img2); free(out);
 }
 

@@ -572,7 +572,7 @@ static void draw_top_tools_panel(const L3dsAppState *app, L3dsSurface *top)
 		ui_draw_text(top, 22, 177, L3DS_FONT_SM, COL_TEXT_MUTED,
 			     "No Linux boot logs yet (/linux/logs/).");
 		ui_draw_text(top, 22, 191, L3DS_FONT_SM, COL_TEXT_MUTED,
-			     "Fallback: hold START+POWER -> linux3ds_enhanced.");
+			     "Use: hold START at power-on -> linux3ds_enhanced.");
 	}
 }
 
@@ -608,6 +608,7 @@ void l3ds_ui_render_main(const L3dsAppState *app, L3dsMenuTab tab,
 
 	/* Primary BOOT LINUX button + EXIT button */
 	bool ready_seamless = app->luma.supported && app->luma.ext_firm_enabled;
+#if L3DS_SEAMLESS_WORKING
 	ui_fill_round_rect(bot, k_btn_boot.x, k_btn_boot.y, k_btn_boot.w, k_btn_boot.h,
 			   7,
 			   ready_seamless ? COL_EMERALD : COL_EMERALD_DK,
@@ -616,6 +617,20 @@ void l3ds_ui_render_main(const L3dsAppState *app, L3dsMenuTab tab,
 	int btw = ui_text_width(L3DS_FONT_LG, boot_txt);
 	ui_draw_text(bot, k_btn_boot.x + (k_btn_boot.w - btw) / 2,
 		     k_btn_boot.y + 7, L3DS_FONT_LG, COL_TEXT, boot_txt);
+#else
+	/* Seamless boot is not confirmed working on hardware yet: say so on
+	 * the button itself (two lines to fit 240 px). */
+	ui_fill_round_rect(bot, k_btn_boot.x, k_btn_boot.y, k_btn_boot.w, k_btn_boot.h,
+			   7, COL_EMERALD_DK, COL_AMBER);
+	const char *boot_txt = ready_seamless ? ">_  BOOT LINUX" : ">_  BOOT LINUX (check)";
+	const char *warn_txt = "(not working, use START+POWER)";
+	int btw = ui_text_width(L3DS_FONT_MD, boot_txt);
+	int wtw = ui_text_width(L3DS_FONT_SM, warn_txt);
+	ui_draw_text(bot, k_btn_boot.x + (k_btn_boot.w - btw) / 2,
+		     k_btn_boot.y + 3, L3DS_FONT_MD, COL_TEXT, boot_txt);
+	ui_draw_text(bot, k_btn_boot.x + (k_btn_boot.w - wtw) / 2,
+		     k_btn_boot.y + 18, L3DS_FONT_SM, COL_AMBER, warn_txt);
+#endif
 
 	ui_fill_round_rect(bot, k_btn_exit.x, k_btn_exit.y, k_btn_exit.w, k_btn_exit.h,
 			   7, COL_CARD, COL_BORDER);
@@ -1343,37 +1358,70 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			ui_fill_gradient_v(&bot, COL_BG_TOP, COL_BG_BOT);
 			present();
 			l3ds_nwm_set_log_dir(app->linux_dir);
-			l3ds_launcher_log(app->linux_dir, "tools: manual NWM dump start");
-			if (l3ds_nwm_dump_from_horizon(app->is_new3ds, app->nwm_path, &app->nwm) == 0) {
-				l3ds_launcher_log(app->linux_dir, "tools: dumped NWM %016llX via %s (%s pool, %zu B)",
-						  (unsigned long long)app->nwm.title_id,
-						  app->nwm.source[0] ? app->nwm.source : "horizon",
-						  app->nwm.layout_name, app->nwm.container_size);
-				char msg[300];
+			/* If a valid nwm.app is already there (e.g. from GodMode9),
+			 * re-dump into a separate file and compare the firmware hash,
+			 * so the existing working file is never replaced. */
+			L3dsNwmInfo prev;
+			bool have_prev = l3ds_nwm_validate_file(app->nwm_path, &prev) == 0;
+			char out_path[128];
+			if (have_prev)
+				snprintf(out_path, sizeof(out_path), "%s/nwm-launcher.app", app->linux_dir);
+			else
+				snprintf(out_path, sizeof(out_path), "%s", app->nwm_path);
+			l3ds_launcher_log(app->linux_dir, "tools: manual NWM dump start -> %s%s",
+					  out_path, have_prev ? " (existing nwm.app kept)" : "");
+			if (have_prev)
+				l3ds_launcher_log(app->linux_dir, "tools: existing nwm.app %016llX sha256 code=%s fw=%s",
+						  (unsigned long long)prev.title_id,
+						  prev.code_sha256, prev.fw_sha256);
+			L3dsNwmInfo got;
+			memset(&got, 0, sizeof(got));
+			if (l3ds_nwm_dump_from_horizon(app->is_new3ds, out_path, &got) == 0) {
+				const char *cmp = "";
+				if (have_prev)
+					cmp = strcmp(prev.fw_sha256, got.fw_sha256) == 0 ?
+					      (strcmp(prev.code_sha256, got.code_sha256) == 0 ?
+					       "MATCH (firmware + .code)" : "MATCH (firmware; .code differs)") :
+					      "MISMATCH (firmware differs!)";
+				l3ds_launcher_log(app->linux_dir, "tools: dumped NWM %016llX via %s (%s pool, %zu B) sha256 code=%s fw=%s%s%s",
+						  (unsigned long long)got.title_id,
+						  got.source[0] ? got.source : "horizon",
+						  got.layout_name, got.container_size,
+						  got.code_sha256, got.fw_sha256,
+						  have_prev ? " compare-with-nwm.app=" : "", cmp);
+				char msg[400];
 				snprintf(msg, sizeof(msg),
-					 "Dumped & verified /linux/nwm.app!\n\n"
-					 "Title ID: %016llX\n"
-					 "Source: %s\n"
-					 "Literal pool: %s (at .code+0x%zx)\n"
-					 "AR6014FW container: %zu bytes\n"
+					 "Dumped & verified %s\n\n"
+					 "Title ID: %016llX  Source: %s\n"
+					 "Literal pool: %s, AR6014FW %zu bytes\n"
+					 "fw sha256: %.16s...\n"
+					 "%s%s%s"
 					 "NAND was only read; never written.",
-					 (unsigned long long)app->nwm.title_id,
-					 app->nwm.source[0] ? app->nwm.source : "horizon",
-					 app->nwm.layout_name,
-					 app->nwm.pool_offset,
-					 app->nwm.container_size);
-				show_message_modal(app, "NWM Firmware Ready", msg, COL_EMERALD_LT);
-				set_toast(app, COL_EMERALD_LT, "NWM firmware dumped & verified.");
+					 have_prev ? "/linux/nwm-launcher.app" : "/linux/nwm.app",
+					 (unsigned long long)got.title_id,
+					 got.source[0] ? got.source : "horizon",
+					 got.layout_name, got.container_size,
+					 got.fw_sha256,
+					 have_prev ? "vs existing nwm.app: " : "",
+					 cmp, have_prev ? "\n(full hashes in launcher.log)\n" : "");
+				if (!have_prev)
+					app->nwm = got;
+				show_message_modal(app, "NWM Firmware Ready", msg,
+						   (have_prev && strncmp(cmp, "MATCH", 5) != 0) ? COL_AMBER : COL_EMERALD_LT);
+				set_toast(app, COL_EMERALD_LT, have_prev ? "NWM re-dumped, compared with nwm.app."
+									 : "NWM firmware dumped & verified.");
 			} else {
 				l3ds_launcher_log(app->linux_dir, "tools: NWM dump failed: %s",
-						  app->nwm.error);
-				char msg[320];
+						  got.error);
+				char msg[360];
 				snprintf(msg, sizeof(msg),
 					 "Automatic read-only NWM dump failed:\n%s\n\n"
+					 "%s"
 					 "Fallback: hold START+POWER -> GodMode9 ->\n"
 					 "HOME -> Scripts -> linux3ds_dump_nwm.\n"
 					 "(That script was already copied to SD.)",
-					 app->nwm.error);
+					 got.error,
+					 have_prev ? "Your existing /linux/nwm.app is fine and kept.\n\n" : "");
 				show_message_modal(app, "NWM Dump Unavailable", msg, COL_AMBER);
 			}
 			l3ds_app_refresh_status(app);
@@ -1498,6 +1546,23 @@ static bool try_boot_linux(L3dsAppState *app)
 		return false;
 	}
 
+#if !L3DS_SEAMLESS_WORKING
+	/* Seamless boot is not confirmed on hardware: make the user opt in to
+	 * a test run, and point them at the working chainloader route. */
+	if (show_choice_modal(app, "Seamless boot: NOT working yet",
+			      "Known result: black top screen, noisy bottom screen.\n"
+			      "Use the chainloader instead: power off, hold START,\n"
+			      "press POWER, pick 'linux3ds_enhanced'.\n\n"
+			      "Continue only to record a test log for the developers\n"
+			      "(sd:/linux/boot_trace.txt). Hold POWER to turn off\n"
+			      "if the screens stay dark. Nothing is written to NAND.",
+			      COL_AMBER,
+			      "Test boot anyway  (A)", COL_AMBER_BG,
+			      NULL, 0) != 1)
+		return false;
+	l3ds_launcher_log(app->linux_dir, "launch: user confirmed seamless test boot (not working yet)");
+#endif
+
 	L3dsSurface top, bot;
 	get_surfaces(&top, &bot);
 	ui_fill_gradient_v(&top, COL_BG_TOP, COL_BG_BOT);
@@ -1508,12 +1573,14 @@ static bool try_boot_linux(L3dsAppState *app)
 		     "Installing temporary /luma/agb.firm & firmlaunching.");
 	ui_draw_text(&top, 64, 132, L3DS_FONT_SM, COL_TEXT_MUTED,
 		     "agb.firm auto-restores as soon as Linux mounts SD.");
-	/* known issue (v0.4.x): core 1 may not come up after a firmlaunch */
-	ui_draw_text(&top, 48, 154, L3DS_FONT_SM, COL_AMBER,
-		     app->is_new3ds ? "Known issue: seamless boot may run 3 of 4 cores."
-				    : "Known issue: seamless boot may run 1 of 2 cores.");
-	ui_draw_text(&top, 48, 168, L3DS_FONT_SM, COL_AMBER,
-		     "Hold START + POWER (Luma menu) for all cores.");
+#if !L3DS_SEAMLESS_WORKING
+	ui_draw_text(&top, 44, 150, L3DS_FONT_SM, COL_AMBER,
+		     "Seamless boot does NOT work yet (dark screens).");
+	ui_draw_text(&top, 44, 163, L3DS_FONT_SM, COL_AMBER,
+		     "This test run records a log. To use Linux:");
+	ui_draw_text(&top, 44, 176, L3DS_FONT_SM, COL_AMBER,
+		     "hold START at power-on -> linux3ds_enhanced.");
+#endif
 	ui_fill_gradient_v(&bot, COL_BG_TOP, COL_BG_BOT);
 	present();
 

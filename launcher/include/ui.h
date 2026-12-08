@@ -17,6 +17,14 @@
 /* RGB888 packed as 0xRRGGBB */
 typedef uint32_t L3dsColor;
 
+/* Seamless (HOME Menu) boot is not confirmed working on hardware yet.
+ * While 0, the BOOT LINUX button and the boot screen say so and point to
+ * the Luma chainloader (hold START at power-on). Set to 1 once Alfie has
+ * confirmed it on his console. */
+#ifndef L3DS_SEAMLESS_WORKING
+#define L3DS_SEAMLESS_WORKING 0
+#endif
+
 #define COL_BG_TOP      0x0B1120u
 #define COL_BG_BOT      0x111A2Eu
 #define COL_HEADER      0x0F172Au
