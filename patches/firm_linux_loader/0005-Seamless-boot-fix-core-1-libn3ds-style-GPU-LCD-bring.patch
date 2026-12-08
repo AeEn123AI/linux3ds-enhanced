@@ -1,0 +1,858 @@
+From 129d6e9797954f0c49e71ca9351cf6b075736ec1 Mon Sep 17 00:00:00 2001
+From: AeEn123AI <alfiesfuntime@gmail.com>
+Date: Tue, 8 Dec 2026 16:30:12 +0000
+Subject: [PATCH] Seamless boot: fix core 1, libn3ds-style GPU/LCD bring-up, SD
+ phase 2
+
+Core 1: on a Horizon firmlaunch core 1 waits in Kernel11's Core1FinalStub
+at 0x1FFFFE00 (MMU/caches off, WFI until SGI 1, then jumps to
+*0x1FFFFFDC). Our diag block lived at exactly that address, so the
+loader overwrote the code core 1 was sleeping in and it never reached
+smp_start ("CPU1: failed to come online" on seamless boots only; on
+chainload boots core 1 waits in the boot ROM). Move the block to the
+unused 0x1FFFFD00 page, keep re-sending SGI 1 until core 1 checks in,
+and let core 1 drop extra SGIs from its banked pending register.
+
+Display: do what libn3ds GFX_init()/LCD_init() do (open_agb_firm, which
+is also launched from the HOME Menu this way): reset all GPU blocks with
+the clock on, GX clock bits, all VRAM banks on, PSC fills/PPF stopped,
+DMA priorities, parallax PWM, N3DS ABL tables zeroed, PDC FIFO reset;
+the ARM9 reads the panel revisions and uses the revision-0 init when
+needed, waits for the MCU's LCD/backlight events and the controllers'
+backlight-ready flag, and power-cycles once more with longer delays if
+the panel controllers do not report status OK. Record the GX/LCD entry
+state, panel revisions/status, MCU events, PDC read counters over a
+frame and a per-bank VRAM write/readback test in the diag block.
+
+SD phase 2: Linux does not use arm9linuxfw (PXI is compiled out), so on
+seamless boots the ARM9 stays in the watcher after handing over the SD
+card. When Linux reports the card mounted it runs arm9linuxfw as before;
+when Linux gives the card back (it could not mount it) or panics, the
+ARM9 re-initialises the card (no FAT access, the trace sector map is
+kept) and keeps the kernel log in /linux/boot_trace.txt up to date.
+A panic before the hand-off keeps the card. LED: fast red blink = panic
+(unless the kernel already set it), slow yellow blink = card taken back.
+
+Chainload (Luma START) boots take none of the new paths.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ arm11/source/smp.c    | 185 +++++++++++++++++++++++++-
+ arm11/source/start.S  |  19 ++-
+ arm9/include/fs.h     |   2 +
+ arm9/source/fs.c      |  25 ++++
+ arm9/source/main.c    | 302 +++++++++++++++++++++++++++++++++++++-----
+ common/linux_config.h |  56 +++++++-
+ 6 files changed, 544 insertions(+), 45 deletions(-)
+
+diff --git a/arm11/source/smp.c b/arm11/source/smp.c
+index 5626162..94a994a 100644
+--- a/arm11/source/smp.c
++++ b/arm11/source/smp.c
+@@ -27,6 +27,26 @@
+ #define PDC0_FMT_REG       (*(volatile uint32_t *)0x10400470)
+ #define PDC0_FB_REG        (*(volatile uint32_t *)0x10400468)
+ #define PDC1_FB_REG        (*(volatile uint32_t *)0x10400568)
++/* GX (GPU external) registers, see libn3ds include/arm11/drivers/gx.h */
++#define GX_GPU_CLK         (*(volatile uint32_t *)0x10400004)
++#define GX_PSC_FILL0_CNT   (*(volatile uint32_t *)0x1040001C)
++#define GX_PSC_FILL1_CNT   (*(volatile uint32_t *)0x1040002C)
++#define GX_PSC_VRAM        (*(volatile uint32_t *)0x10400030)
++#define GX_PSC_DMA_PRIO0   (*(volatile uint32_t *)0x10400050)
++#define GX_PSC_DMA_PRIO1   (*(volatile uint32_t *)0x10400054)
++#define GX_PDC0_READS      (*(volatile uint32_t *)0x104000A0)
++#define GX_PDC1_READS      (*(volatile uint32_t *)0x104000A4)
++#define GX_PPF_CNT         (*(volatile uint32_t *)0x10400C18)
++#define PDC0_VCOUNT_REG    (*(volatile uint32_t *)0x10400454)
++#define PDC0_SWAP_REG      (*(volatile uint32_t *)0x10400478)
++#define PDC1_SWAP_REG      (*(volatile uint32_t *)0x10400578)
++#define PDC0_STAT_REG      (*(volatile uint32_t *)0x1040047C)
++#define PDC1_STAT_REG      (*(volatile uint32_t *)0x1040057C)
++#define PDC_SWAP_RST_ACK   0x00070100u /* FIFO reset + ack H/V/error IRQs */
++#define CFG11_GPUPROT      (*(volatile uint16_t *)0x10140140)
++#define LCD_PARALLAX_PWM   (*(volatile uint32_t *)0x10202004)
++#define SCU_CPU_STAT_REG   (*(volatile uint32_t *)0x17E00008)
++#define GIC_SGI_REG        (*(volatile uint32_t *)0x17E01F00)
+ /* MPCore private timer + watchdog (per core, banked) */
+ #define MP_TIMER_CTL       (*(volatile uint32_t *)0x17E00608)
+ #define MP_TIMER_ISR       (*(volatile uint32_t *)0x17E0060C)
+@@ -100,6 +120,23 @@ void a11_diag_init(void)
+ 	d->pdc0_fb_out = 0;
+ 	d->pdc1_fb_out = 0;
+ 	d->lcd_rst_sig_out = 0;
++	d->gx_clk_in = GX_GPU_CLK;
++	d->psc_vram_in = GX_PSC_VRAM;
++	d->gpuprot_in = CFG11_GPUPROT;
++	d->lcd_sig_in = LCD_ABL_MODE_REG;
++	d->scu_stat_in = SCU_CPU_STAT_REG;
++	d->lcd_rev = 0;
++	d->lcd_stat = 0;
++	d->mcu_irq = 0;
++	d->mcu_hw = 0;
++	d->pdc_reads = 0;
++	d->vram_test = 0;
++	d->pdc_stat = 0;
++	d->w2_cmd = 0;
++	d->w2_state = 0;
++	d->c1_sgi = 0;
++	d->kpanic_led = 0;
++	d->reserved[0] = 0;
+ 	dsb();
+ 
+ 	if (is_seamless()) {
+@@ -301,6 +338,120 @@ void enable_cores23(void)
+ 	online_cores23();
+ }
+ 
++/*
++ * Seamless boots: Horizon's GSP stopped the display controllers for the
++ * firmlaunch and may have left the GPU blocks, its clock setup or the VRAM
++ * banks in any state. Do what libn3ds (open_agb_firm, which Igor-Domin's
++ * fork also launches from the HOME Menu this way) does in GFX_init() ->
++ * hardwareReset(): pulse the reset of every GPU block with the clock on,
++ * then set the GX clock bits, enable all VRAM banks, stop the PSC fills
++ * and the PPF and set the PSC DMA priorities. Everything below (PDC
++ * timings, LUT) is programmed after this, as libn3ds does.
++ */
++static void seamless_gpu_reset(void)
++{
++	PDN_GPU_CNT_REG = 0x00010000u;		/* clock on, all blocks in reset */
++	for (volatile uint32_t i = 0; i < 64u; i++)
++		;				/* libn3ds waits 12 cycles */
++	PDN_GPU_CNT_REG = 0x0001007Fu;		/* clock on, all out of reset */
++	GX_GPU_CLK = 0x00070100u;
++	GX_PSC_VRAM &= ~0x00000F00u;		/* all 4 VRAM banks enabled */
++	GX_PSC_FILL0_CNT = 0;
++	GX_PSC_FILL1_CNT = 0;
++	GX_PSC_DMA_PRIO0 = 0x22221200u;
++	GX_PSC_DMA_PRIO1 = 0x00000FF2u;
++	GX_PPF_CNT = 0;
++	diag_ptr()->lcd_steps |= LSTEP_GPU_RESET;
++	dsb();
++}
++
++/* New 3DS adaptive-backlight tables Horizon fills in; Luma3DS zeroes them
++ * (zerofillN3dsAblRegisters) before it boots anything. RAZ/WI on Old 3DS. */
++static void zero_n3ds_abl(void)
++{
++	*(volatile uint32_t *)0x10202250 = 0;
++	*(volatile uint32_t *)0x10202254 = 0;
++	*(volatile uint32_t *)0x10202A50 = 0;
++	*(volatile uint32_t *)0x10202A54 = 0;
++	for (uint32_t i = 0; i < 64u; i++) {
++		*(volatile uint32_t *)(0x10202300 + 4u * i) = 0;
++		*(volatile uint32_t *)(0x10202B00 + 4u * i) = 0;
++	}
++}
++
++/*
++ * Seamless boots: core 1 sits in Horizon's Core1FinalStub (0x1FFFFE00)
++ * waiting for SGI 1. start.S sends one; repeat it every so often until core
++ * 1 shows up in smp_start, in case the first one was lost. A no-op once
++ * core 1 checked in, on chainload boots, and after 400 tries.
++ */
++void a11_core1_kick(void)
++{
++	static uint32_t tick;
++	volatile struct fll_boot_diag *d = diag_ptr();
++
++	if (!is_seamless() || d->c1_state != 0 || d->c1_sgi >= 400u)
++		return;
++	if (++tick < 200000u)
++		return;
++	tick = 0;
++	GIC_SGI_REG = (2u << 16) | 1u;	/* SGI 1 -> CPU 1 */
++	asm volatile("mcr p15, 0, %0, c7, c10, 4\n\tsev" :: "r"(0) : "memory");
++	d->c1_sgi++;
++}
++
++/* Seamless boots: wait for the ARM9's go (SYNC_BOOT_RDY) like start.S does,
++ * but keep kicking core 1 meanwhile. */
++void a11_seamless_wait_boot(void)
++{
++	while (*(volatile uint32_t *)SYNC_ADDR != SYNC_BOOT_RDY)
++		a11_core1_kick();
++}
++
++/*
++ * Seamless boots, after the unblank: record whether the display path is
++ * really live. The GX read counters tell if the PDCs fetch from VRAM at
++ * all, the VRAM test whether CPU writes stick in each bank (Horizon could
++ * have powered banks down), the PDC status words whatever they hold.
++ */
++static void seamless_display_probe(void)
++{
++	volatile struct fll_boot_diag *d = diag_ptr();
++	uint32_t r0 = GX_PDC0_READS, r1 = GX_PDC1_READS;
++	uint32_t v = PDC0_VCOUNT_REG, last = v, frames = 0, ok = 0;
++
++	/* wait for ~1 frame: the vertical counter wraps once */
++	for (uint32_t n = 0; n < 20000000u && frames < 2u; n++) {
++		uint32_t c = PDC0_VCOUNT_REG;
++		if (c < last)
++			frames++;
++		last = c;
++	}
++	r0 = GX_PDC0_READS - r0;
++	r1 = GX_PDC1_READS - r1;
++	d->pdc_reads = (r0 > 0xFFFFu ? 0xFFFFu : r0) |
++		       ((r1 > 0xFFFFu ? 0xFFFFu : r1) << 16);
++	d->pdc_stat = (PDC0_STAT_REG & 0xFFFFu) | (PDC1_STAT_REG << 16);
++
++	/* last 16 bytes of each 1.5 MiB VRAM bank: unused by every framebuffer */
++	for (uint32_t b = 0; b < 4u; b++) {
++		volatile uint32_t *p = (volatile uint32_t *)(0x18000000u + b * 0x180000u + 0x17FFF0u);
++		uint32_t old = *p;
++		*p = 0xA55A5AA5u;
++		dsb();
++		if (*p == 0xA55A5AA5u) {
++			*p = 0x5AA5A55Au;
++			dsb();
++			if (*p == 0x5AA5A55Au)
++				ok |= 1u << b;
++		}
++		*p = old;
++	}
++	d->vram_test = ok | ((GX_PSC_VRAM & 0xFFFFu) << 16);
++	(void)v;
++	dsb();
++}
++
+ /* Re-initialize GPU clocks, LCD PWM/brightness, and base PDC0/PDC1 timing +
+  * color LUT registers when booting via Horizon firmlaunch (where Luma3DS does
+  * not run initScreens(), and NATIVE_FIRM enables forced-black LCD fill).
+@@ -326,9 +477,12 @@ void a11_init_pdc_if_needed(void)
+ 			bot_bl = 0x5Fu;
+ 
+ 		d->did_screen_init = 1;
+-		if (is_seamless())
++		if (is_seamless()) {
+ 			d->fixups |= FIX_PDC_FORCED;
+-		PDN_GPU_CNT_REG = 0x1007Fu;
++			seamless_gpu_reset();
++		} else {
++			PDN_GPU_CNT_REG = 0x1007Fu;
++		}
+ 		LCD_TOP_FILL_REG = 0x01000000u;
+ 		LCD_BOT_FILL_REG = 0x01000000u;
+ 
+@@ -342,8 +496,10 @@ void a11_init_pdc_if_needed(void)
+ 			LCD_ENABLE_REG = 0x00000000u;
+ 			LCD_ABL_MODE_REG |= LCD_SIGNAL_DIS;
+ 			LCD_PARALLAX_REG = 0;
++			LCD_PARALLAX_PWM = 0x0A390A39u;	/* libn3ds LCD_init() */
+ 			LCD_TOP_ABL_CNT = 0;	/* ABL off: steady PWM */
+ 			LCD_BOT_ABL_CNT = 0;
++			zero_n3ds_abl();
+ 		} else {
+ 			LCD_ENABLE_REG = 0x00000001u;
+ 			LCD_ABL_MODE_REG &= 0xFFFEFFFEu;
+@@ -414,6 +570,16 @@ void a11_init_pdc_if_needed(void)
+ 		p1[0x80 / 4] = 0;
+ 		for (uint32_t i = 0; i < 256u; i++)
+ 			p1[0x84 / 4] = 0x00010101u * i;
++
++		if (is_seamless()) {
++			/* libn3ds stops the PDCs with a FIFO reset + IRQ ack;
++			 * Horizon stopped them for the firmlaunch. Start from
++			 * an empty FIFO, framebuffer 0. */
++			PDC0_SWAP_REG = PDC_SWAP_RST_ACK;
++			PDC1_SWAP_REG = PDC_SWAP_RST_ACK;
++			PDC0_SWAP_REG = 0;
++			PDC1_SWAP_REG = 0;
++		}
+ 	}
+ 	dsb();
+ }
+@@ -435,6 +601,15 @@ static void lcd_release(void)
+ 	dsb();
+ }
+ 
++static void lcd_hold_reset(void)
++{
++	LCD_TOP_FILL_REG = 0x01000000u;
++	LCD_BOT_FILL_REG = 0x01000000u;
++	LCD_ENABLE_REG = 0x00000000u;
++	LCD_ABL_MODE_REG |= LCD_SIGNAL_DIS;
++	dsb();
++}
++
+ static void lcd_unblank(void)
+ {
+ 	LCD_TOP_FILL_REG = 0x00000000u;
+@@ -464,9 +639,12 @@ void a11_lcd_service(void)
+ 	while (1) {
+ 		uint32_t cmd = d->lcd_cmd;
+ 
++		a11_core1_kick();
+ 		if (cmd != 0 && cmd != d->lcd_ack) {
+ 			if (cmd == LCMD_RELEASE)
+ 				lcd_release();
++			else if (cmd == LCMD_RESET)
++				lcd_hold_reset();
+ 			else if (cmd == LCMD_UNBLANK)
+ 				lcd_unblank();
+ 			d->lcd_ack = cmd;
+@@ -476,7 +654,7 @@ void a11_lcd_service(void)
+ 				break;
+ 			continue;
+ 		}
+-		if (++idle > 60000000u) {	/* several seconds */
++		if (++idle > 150000000u) {	/* several seconds (two ARM9 attempts) */
+ 			lcd_release();
+ 			lcd_unblank();
+ 			d->lcd_steps |= LSTEP_A11_TIMEOUT;
+@@ -486,4 +664,5 @@ void a11_lcd_service(void)
+ 	d->lcd_rst_sig_out = (LCD_ENABLE_REG & 0xFFu) |
+ 			     ((LCD_ABL_MODE_REG & 0x00FFFFFFu) << 8);
+ 	dsb();
++	seamless_display_probe();
+ }
+diff --git a/arm11/source/start.S b/arm11/source/start.S
+index 3734398..e1c9b8d 100644
+--- a/arm11/source/start.S
++++ b/arm11/source/start.S
+@@ -240,7 +240,14 @@ _start:
+ 	bl a11_lcd_service
+ 
+ 	@@@@@ Jump to the kernel @@@@@
+-	
++
++	@ linux3ds-enhanced: seamless boots keep re-sending core 1 its wake-up
++	@ SGI while they wait (returns once the ARM9 says go).
++	ldr r0, =DIAG_SEAMLESS_ADDR
++	ldr r0, [r0]
++	cmp r0, #1
++	bleq a11_seamless_wait_boot
++
+ 	@ Wait until ARM9 tells Linux address...
+ 	ldr r0, =SYNC_ADDR
+ 	ldr r2, =SYNC_BOOT_RDY
+@@ -290,6 +297,16 @@ smp_start:
+ 	str r2, [r1, #0xA8]	@ c1_state
+ 	mcr p15, 0, r5, c7, c10, 4	@ DSB (r5 value is ignored)
+ 
++	@ linux3ds-enhanced: seamless boots may have queued more wake-up SGIs
++	@ for this core (a11_core1_kick); drop them (banked per core) so Linux
++	@ does not see stray IPIs.
++	ldr r1, =DIAG_SEAMLESS_ADDR
++	ldr r1, [r1]
++	cmp r1, #1
++	ldreq r1, =0x17E01280	@ GICD_ICPENDR0
++	mvneq r2, #0
++	streq r2, [r1]
++
+ 	@ Get the CPUID
+ 	mrc p15, 0, r0, c0, c0, 5
+ 	ands r0, r0, #3
+diff --git a/arm9/include/fs.h b/arm9/include/fs.h
+index c1883cb..7bd1ac0 100644
+--- a/arm9/include/fs.h
++++ b/arm9/include/fs.h
+@@ -15,3 +15,5 @@ void TraceWrite(const char* text);
+ void TraceWriteSlot(u32 slot, const char *text);
+ void TraceWriteSlotRaw(u32 slot, const char *data, size_t n);
+ u32 TraceSlots(void);
++void TraceSave(u32 *n, u32 *db);
++bool TraceResume(u32 n, u32 db);
+diff --git a/arm9/source/fs.c b/arm9/source/fs.c
+index 0abe20b..b7f5316 100644
+--- a/arm9/source/fs.c
++++ b/arm9/source/fs.c
+@@ -79,6 +79,31 @@ u32 TraceSlots(void)
+     return trace_n;
+ }
+ 
++/*
++ * linux3ds-enhanced phase 2 (seamless boots): after the card went to Linux
++ * the ARM9 may take it back (Linux gave it back or panicked). The sector
++ * map from TraceInit() stays valid (the launcher pre-allocates the file and
++ * nobody resizes it), so only the controller and the card are set up again;
++ * no FAT access at all. Every write still re-checks the magic.
++ */
++void TraceSave(u32 *n, u32 *db)
++{
++    *n = trace_n;
++    *db = trace_db;
++}
++
++bool TraceResume(u32 n, u32 db)
++{
++    trace_n = 0;
++    trace_db = 0;
++    InitSD();
++    if (SD_Init() != 0)
++        return false;
++    trace_n = n;
++    trace_db = db;
++    return n != 0 && db != 0;
++}
++
+ /* Write raw payload (max 497 bytes) into one slot, prefixed with magic. */
+ void TraceWriteSlotRaw(u32 slot, const char *data, size_t n)
+ {
+diff --git a/arm9/source/main.c b/arm9/source/main.c
+index 9d81c1f..f356092 100644
+--- a/arm9/source/main.c
++++ b/arm9/source/main.c
+@@ -35,6 +35,31 @@ static void mcu_set_led(u8 r, u8 g, u8 b)
+ 	(void)i2cWriteRegisterBuffer(I2C_DEV_MCU, 0x2D, pat, sizeof(pat));
+ }
+ 
++/* Looping LED pattern: 32 samples of `delay`/16 s each; sample i is lit
++ * when bit i of `on` is set (e.g. 0x0F0F0F0F = 4 on, 4 off). */
++static void mcu_set_led_blink(u8 r, u8 g, u8 b, u8 delay, u32 on)
++{
++	u8 pat[100];
++	pat[0] = delay;
++	pat[1] = 0;
++	pat[2] = 0;	/* loop_delay 0: repeat forever */
++	pat[3] = 0;
++	for (u32 i = 0; i < 32u; i++) {
++		bool lit = (on >> i) & 1u;
++		pat[4 + i] = lit ? r : 0;
++		pat[36 + i] = lit ? g : 0;
++		pat[68 + i] = lit ? b : 0;
++	}
++	(void)i2cWriteRegisterBuffer(I2C_DEV_MCU, 0x2D, pat, sizeof(pat));
++}
++
++/* Fast red blink (2 Hz): kernel panic. Same pattern as the kernel's own
++ * panic LED (arch/arm/mach-ctr/boottrace.c). */
++#define LED_PANIC()    mcu_set_led_blink(160, 0, 0, 1, 0x0F0F0F0Fu)
++/* Slow yellow blink (0.5 Hz): Linux could not use the SD card, the ARM9
++ * took it back and keeps recording the kernel log to /linux/boot_trace.txt */
++#define LED_SD_BACK()  mcu_set_led_blink(110, 90, 0, 2, 0x00FF00FFu)
++
+ /* Power on LCD panel controllers and backlights (matches Luma3DS v13.4
+  * arm9/source/screen.c:118-138). Used on firmlaunch (argc == 0) or when
+  * ARM11 detected that screens were uninitialized / forced black. */
+@@ -73,54 +98,164 @@ static bool lcd_cmd(volatile struct fll_boot_diag *d, u32 cmd)
+ 	return false;
+ }
+ 
++/* MCU interrupt status (regs 0x10-0x13, cleared on read). */
++static u32 mcu_irq_read(volatile struct fll_boot_diag *d)
++{
++	u8 b[4];
++
++	if (!i2cReadRegisterBuffer(I2C_DEV_MCU, 0x10, b, sizeof(b)))
++		return 0;
++	u32 v = (u32)b[0] | (u32)b[1] << 8 | (u32)b[2] << 16 | (u32)b[3] << 24;
++	d->mcu_irq |= v;
++	return v;
++}
++
++/* Wait (bounded) until every bit of `mask` was reported by the MCU. */
++static bool mcu_wait_irq(volatile struct fll_boot_diag *d, u32 mask, u32 timeout_ms)
++{
++	u32 seen = 0;
++
++	for (u32 t = 0; t <= timeout_ms; t += 2u) {
++		seen |= mcu_irq_read(d);
++		if ((seen & mask) == mask)
++			return true;
++		wait_ms(2);
++	}
++	return false;
++}
++
++/* LCD controller registers are read indirectly through register 0x40
++ * (libn3ds LCDI2C_readReg). 0xFF if the read failed. */
++static u8 lcd_read(u8 dev, u8 reg)
++{
++	u8 b[2];
++
++	if (!i2cWriteRegister(dev, 0x40, reg) ||
++	    !i2cReadRegisterBuffer(dev, 0x40, b, sizeof(b)))
++		return 0xFF;
++	return b[1];
++}
++
++#define MCU_IRQ_LCD_OFF  (1u << 24)
++#define MCU_IRQ_LCD_ON   (1u << 25)
++#define MCU_IRQ_BL_ON    ((1u << 27) | (1u << 29))
++
+ /*
+- * Seamless (HOME Menu) boots: Horizon powered the LCDs down for the
+- * firmlaunch. Same order as open_agb_firm's LCD_init(): with the output
+- * still forced black, take the LCD controllers out of reset and enable the
+- * H/V sync (ARM11), give them 10 ms, init both panel controllers over I2C
+- * and power the panels on (MCU), all well within 4 frames; then backlights,
+- * then unblank (ARM11). The ARM11 already programmed the display
+- * controllers, which the LCDs need running before init.
++ * One attempt of the seamless panel power-up, in libn3ds' order
++ * (GFX_init -> LCD_init / LCDI2C_init / LCD_setBacklightPower): with the
++ * output forced black, the ARM11 takes the LCD controllers out of reset and
++ * routes the H/V sync to them, 10 ms later the panel controllers are set up
++ * over I2C (per panel revision) and the MCU powers the panels, all well
++ * within 4 frames; then wait for the MCU's "LCD on" event and for both
++ * controllers to report backlight-ready, turn the backlights on, wait for
++ * their events. Returns true if both controllers report status OK.
+  */
+-static void power_on_screens_seamless(void)
++static bool lcd_power_up_once(volatile struct fll_boot_diag *d, u32 *steps,
++			      bool retry)
+ {
+-	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
+-	u32 steps = 0;
++	u32 slack = retry ? 100u : 0u;
+ 	bool ok;
+ 
+-	/* Start from a known state: backlights off, then panel power off. */
++	(void)mcu_irq_read(d);	/* drop stale events */
++
++	/* known state: backlights off, then panel power off */
+ 	i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x14);
+ 	wait_ms(10);
+ 	i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x01);
+-	wait_ms(50);
+-	steps |= LSTEP_PWR_CYCLE;
+-
++	if (mcu_wait_irq(d, MCU_IRQ_LCD_OFF, 200u + slack))
++		*steps |= LSTEP_MCU_OFF_EV;
++	wait_ms(10 + slack);
++	*steps |= LSTEP_PWR_CYCLE;
++
++	if (retry)
++		(void)lcd_cmd(d, LCMD_RESET);	/* back into reset, sync off, black */
++	wait_ms(5 + slack);
+ 	if (lcd_cmd(d, LCMD_RELEASE))
+-		steps |= LSTEP_RELEASED;
++		*steps |= LSTEP_RELEASED;
+ 	wait_ms(10);
+ 
+ 	/* -- timing critical: done well within 4 frames (~67 ms) -- */
+-	ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0xFE, 0xAA);	/* reset status: none */
+-	ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x60, 0x00) && ok;	/* clear error flag */
+-	ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x01, 0x10) && ok;	/* power on */
+-	if (ok)
+-		steps |= LSTEP_I2C_TOP;
+-	ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0xFE, 0xAA);
+-	ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x60, 0x00) && ok;
+-	ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x01, 0x10) && ok;
+-	if (ok)
+-		steps |= LSTEP_I2C_BOT;
++	u8 rev_t = lcd_read(I2C_DEV_LCD_TOP, 0xFF);
++	u8 rev_b = lcd_read(I2C_DEV_LCD_BOT, 0xFF);
++	if (rev_t != 0) {
++		ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0xFE, 0xAA);	/* reset status: none */
++	} else {
++		ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x11, 0x10);
++		ok = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x50, 0x01) && ok;	/* HS serial */
++		*steps |= LSTEP_REV0;
++	}
++	if (rev_b != 0) {
++		ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0xFE, 0xAA) && ok;
++	} else {
++		ok = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x11, 0x10) && ok;
++		*steps |= LSTEP_REV0;
++	}
++	bool ok_t = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x60, 0x00);	/* status: ok */
++	bool ok_b = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x60, 0x00);
++	ok_t = i2cWriteRegister(I2C_DEV_LCD_TOP, 0x01, 0x10) && ok_t;	/* power on */
++	ok_b = i2cWriteRegister(I2C_DEV_LCD_BOT, 0x01, 0x10) && ok_b;
++	if (ok && ok_t)
++		*steps |= LSTEP_I2C_TOP;
++	if (ok && ok_b)
++		*steps |= LSTEP_I2C_BOT;
+ 	if (i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x02))		/* LCD power on */
+-		steps |= LSTEP_LCD_ON;
++		*steps |= LSTEP_LCD_ON;
+ 	/* -- end of timing critical block -- */
+-	wait_ms(50);
++	if (mcu_wait_irq(d, MCU_IRQ_LCD_ON, 300u + slack))
++		*steps |= LSTEP_MCU_ON_EV;
++
++	/* libn3ds LCDI2C_waitBacklightsOn() */
++	if (rev_t == 0 || rev_b == 0 || rev_t == 0xFF || rev_b == 0xFF) {
++		wait_ms(150);
++	} else {
++		for (u32 i = 0; i < 10u; i++) {
++			if (lcd_read(I2C_DEV_LCD_TOP, 0x62) == 1 &&
++			    lcd_read(I2C_DEV_LCD_BOT, 0x62) == 1)
++				break;
++			wait_ms(33);
++		}
++	}
+ 
+ 	/* Backlight PWM is already enabled (ARM11), so the PMIC open-circuit
+ 	 * protection does not trip when the backlights come on. */
+ 	if (i2cWriteRegister(I2C_DEV_MCU, 0x22, 0x28))
+-		steps |= LSTEP_BL_ON;
+-	wait_ms(150);
++		*steps |= LSTEP_BL_ON;
++	if (mcu_wait_irq(d, MCU_IRQ_BL_ON, 300u + slack))
++		*steps |= LSTEP_BL_EV;
++	(void)i2cWriteRegister(I2C_DEV_MCU, 0x2C, 0x00);	/* 3D LED off */
++
++	u8 st_t = lcd_read(I2C_DEV_LCD_TOP, 0x60), st_b = lcd_read(I2C_DEV_LCD_BOT, 0x60);
++	u8 bl_t = lcd_read(I2C_DEV_LCD_TOP, 0x62), bl_b = lcd_read(I2C_DEV_LCD_BOT, 0x62);
++	d->lcd_rev = (u32)rev_t | (u32)rev_b << 8 | ((d->lcd_rev >> 16) + 1u) << 16;
++	d->lcd_stat = (u32)st_t | (u32)st_b << 8 | (u32)bl_t << 16 | (u32)bl_b << 24;
++	d->mcu_hw = (u32)i2cReadRegister(I2C_DEV_MCU, 0x0F) |
++		    (u32)i2cReadRegister(I2C_DEV_MCU, 0x0E) << 8;
++	if (bl_t == 1 && bl_b == 1)
++		*steps |= LSTEP_BL_STAT_OK;
++	if (st_t == 0 && st_b == 0) {
++		*steps |= LSTEP_STAT_OK;
++		return true;
++	}
++	return false;
++}
+ 
++/*
++ * Seamless (HOME Menu) boots: Horizon powered the LCDs down for the
++ * firmlaunch. The ARM11 already reset the GPU and programmed both display
++ * controllers (which the LCDs need running before init). If the panel
++ * controllers do not report a good status afterwards, power-cycle and try
++ * once more with longer delays. Everything is recorded in the diag block.
++ */
++static void power_on_screens_seamless(void)
++{
++	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
++	u32 steps = 0;
++
++	if (!lcd_power_up_once(d, &steps, false)) {
++		steps |= LSTEP_RETRY;
++		(void)lcd_power_up_once(d, &steps, true);
++	}
++	wait_ms(20);
+ 	if (lcd_cmd(d, LCMD_UNBLANK))
+ 		steps |= LSTEP_UNBLANKED;
+ 	d->lcd_steps |= steps;
+@@ -254,16 +389,21 @@ static void watch_dump(u32 ms, bool final)
+ 	u32 cap = nslots * per;
+ 	u32 n = avail < cap ? avail : cap;
+ 	u32 first = total - n;	/* absolute index of first byte to save */
+-	char st[200];
++	char st[300];
+ 
+ 	snprintf(st, sizeof(st),
+ 		 "watch=%s ms=%lu kstage=%lX hist=%08lX ring_total=%lu saved=%lu "
+-		 "kpanic=%lX dumps=%lu sctlr_out=%lX fix=%lX\n",
+-		 final ? "final" : "live", (unsigned long)ms,
++		 "kpanic=%lX dumps=%lu sctlr_out=%lX fix=%lX w2=%lX/%lX c1=%lX sgi=%lu "
++		 "lcds=%lX\n",
++		 final ? "final" : (d->w2_state & W2_ST_RETAKEN) ? "phase2" : "live",
++		 (unsigned long)ms,
+ 		 (unsigned long)d->kstage, (unsigned long)d->kstage_hist,
+ 		 (unsigned long)total, (unsigned long)n,
+ 		 (unsigned long)d->kpanic, (unsigned long)d->watch_dumps,
+-		 (unsigned long)d->sctlr_out, (unsigned long)d->fixups);
++		 (unsigned long)d->sctlr_out, (unsigned long)d->fixups,
++		 (unsigned long)d->w2_state, (unsigned long)d->w2_cmd,
++		 (unsigned long)d->c1_state, (unsigned long)d->c1_sgi,
++		 (unsigned long)d->lcd_steps);
+ 	TraceWriteSlot(TRACE_SLOT_WATCH, st);
+ 
+ 	for (u32 s = 0; s < nslots; s++) {
+@@ -286,6 +426,87 @@ static void watch_dump(u32 ms, bool final)
+ 	d->watch_dumps++;
+ }
+ 
++/* Kernel panic seen: the kernel's own notifier blinks the LED red over
++ * I2C; only do it here if it did not (never both at once on the bus). */
++static void watch_panic_led(volatile struct fll_boot_diag *d)
++{
++	wait_ms(500);
++	if (d->kpanic_led != 1)
++		LED_PANIC();
++}
++
++/*
++ * Phase 2 (seamless boots, v0.4.2): the SD card belongs to Linux now, and
++ * Linux does not use arm9linuxfw at all (PXI is compiled out), so the ARM9
++ * stays here instead:
++ *  - Linux mounted the card (S05sd -> W2_CMD_MOUNTED): nothing left to do,
++ *    run arm9linuxfw as before.
++ *  - Linux could not use it and unbound its SD host (W2_CMD_GIVEBACK), or
++ *    the kernel panicked: take the card back (controller + card init only,
++ *    no FAT access) and keep the kernel log in /linux/boot_trace.txt up to
++ *    date, so a boot with dark screens still leaves the whole log.
++ */
++__attribute__((noreturn))
++static void watch_phase2(u32 tn, u32 tdb)
++{
++	volatile struct fll_boot_diag *d = (volatile struct fll_boot_diag *)DIAG_ADDR;
++	u32 ms = 0, last_dump = 0, last_total = ~0u;
++	bool have_sd = false, panic_done = false;
++
++	d->w2_state |= W2_ST_WAITING;
++	flushCaches();
++	while (1) {
++		u32 st = d->kstage;
++		u32 cmd = d->w2_cmd;
++		bool panic = (st & KSTAGE_PANIC_FLAG) != 0;
++		const volatile u32 *rh = (const volatile u32 *)KRING_ADDR;
++		u32 total = (rh[0] == KRING_MAGIC) ? rh[1] : 0;
++
++		if (!have_sd) {
++			if (cmd == W2_CMD_MOUNTED && !panic) {
++				d->w2_state |= W2_ST_EXIT;
++				flushCaches();
++				((void (*)(void))ARM9LINUXFW_ADDR)();
++				while (1)
++					;
++			}
++			if (cmd == W2_CMD_GIVEBACK || panic) {
++				if (cmd == W2_CMD_GIVEBACK)
++					d->w2_state |= W2_ST_GIVEBACK;
++				if (TraceResume(tn, tdb)) {
++					have_sd = true;
++					d->w2_state |= W2_ST_RETAKEN;
++					watch_dump(ms, false);
++					last_dump = ms;
++					last_total = total;
++					if (!panic)
++						LED_SD_BACK();
++				} else {
++					d->w2_state |= W2_ST_SD_FAIL;
++					if (!panic)
++						mcu_set_led(128, 0, 0);
++					else
++						watch_panic_led(d);
++					while (1)
++						wait_ms(1000);
++				}
++			}
++		} else if (total != last_total && ms - last_dump >= 1000u) {
++			watch_dump(ms, false);
++			last_dump = ms;
++			last_total = total;
++		}
++		if (have_sd && panic && !panic_done) {
++			panic_done = true;
++			d->w2_state |= W2_ST_PANIC;
++			watch_dump(ms, true);
++			watch_panic_led(d);
++		}
++		wait_ms(5);
++		ms += 5;
++	}
++}
++
+ __attribute__((noreturn))
+ void watch_and_handoff(void)
+ {
+@@ -324,15 +545,24 @@ void watch_and_handoff(void)
+ 
+ 	d->watch_ms = ms;
+ 	watch_dump(ms, true);
++	if (d->kstage & KSTAGE_PANIC_FLAG) {
++		/* Linux died before it asked for the card: keep it, the trace
++		 * is complete. Show the panic unless the kernel did. */
++		d->w2_state |= W2_ST_PANIC;
++		watch_panic_led(d);
++		while (1)
++			wait_ms(1000);
++	}
++
++	u32 tn, tdb;
++	TraceSave(&tn, &tdb);
+ 	DeinitFS();
+ 	sdmmc_shutdown();
+ 	mcu_set_led(0, 96, 0); /* GREEN again: SD released to Linux */
+ 	d->watch = WATCH_DONE;
+ 	flushCaches();
+ 
+-	((void (*)(void))ARM9LINUXFW_ADDR)();
+-	while (1)
+-		;
++	watch_phase2(tn, tdb);
+ }
+ 
+ extern void run_on_stack(void (*fn)(void), u32 sp) __attribute__((noreturn));
+diff --git a/common/linux_config.h b/common/linux_config.h
+index 1a46098..dbd6c25 100644
+--- a/common/linux_config.h
++++ b/common/linux_config.h
+@@ -9,12 +9,20 @@
+ #define SYNC_FB_RDY      (0x46425244) /* "FBRD" */
+ #define SYNC_BOOT_RDY    (0x424F4F54) /* "BOOT" */
+ 
+-/* Shared ARM11 -> ARM9 early diagnostic block in uncached AXI WRAM
+- * (above Luma's prepareForFirmlaunch at 0x1FFFFC00, below 0x1FFFFFDC).
++/* Shared ARM11 -> ARM9 early diagnostic block in uncached AXI WRAM.
+  * linux3ds-enhanced: extended to 0x100 bytes; the kernel (CONFIG_
+  * NINTENDO3DS_BOOTTRACE) writes its boot stage into it and the ARM9 loader
+- * saves it to SD after the hand-off on seamless boots. */
+-#define DIAG_ADDR        (0x1FFFFE00)
++ * saves it to SD after the hand-off on seamless boots.
++ *
++ * It must not overlap the firmlaunch stubs: Luma's prepareForFirmlaunch and
++ * Horizon's Kernel11 Core0Stub live at 0x1FFFFC00, and on a Horizon
++ * firmlaunch (seamless boot) core 1 is parked in Kernel11's Core1FinalStub
++ * at 0x1FFFFE00 (MMU and caches off: enable GIC, clear pending, WFI until
++ * SGI 1, jump to *0x1FFFFFDC). v0.3.0-v0.4.1 kept this block at 0x1FFFFE00
++ * and overwrote that stub, so core 1 never reached smp_start on seamless
++ * boots ("CPU1: failed to come online"). 0x1FFFFD00-0x1FFFFDFF is unused by
++ * both. */
++#define DIAG_ADDR        (0x1FFFFD00)
+ #define DIAG_MAGIC       (0x4C334447) /* "L3DG" */
+ /* Written by ARM11 start.S before .bss is cleared: 1 = the AGB_FIRM wrapper
+  * compat marker was found right after our ARM11 image (seamless boot). */
+@@ -98,7 +106,24 @@ struct fll_boot_diag {
+ 	uint32_t pdc0_fb_out;      /* PDC framebuffer A0 after loader setup */
+ 	uint32_t pdc1_fb_out;      /* 0xB0 */
+ 	uint32_t lcd_rst_sig_out;  /* LCD rst | signal_cnt << 8 after setup */
+-	uint32_t reserved[17];
++	/* v0.4.2: seamless display / core 1 / SD phase 2 diagnostics */
++	uint32_t gx_clk_in;        /* 0xB8 GX 0x10400004 (GPU clock bits) */
++	uint32_t psc_vram_in;      /* GX 0x10400030 (VRAM bank disable, bits 8-11) */
++	uint32_t gpuprot_in;       /* 0xC0 CFG11_GPUPROT */
++	uint32_t lcd_sig_in;       /* LCD signal_cnt (0x1020200C) at entry */
++	uint32_t scu_stat_in;      /* 0xC8 SCU CPU power status */
++	uint32_t lcd_rev;          /* top rev | bot rev << 8 | tries << 16 */
++	uint32_t lcd_stat;         /* 0xD0 top 0x60 | bot 0x60 << 8 | top 0x62 << 16 | bot 0x62 << 24 */
++	uint32_t mcu_irq;          /* MCU IRQ bits seen during the power-up */
++	uint32_t mcu_hw;           /* 0xD8 MCU 0x0F | 0x0E << 8 | 0x22 read << 16 */
++	uint32_t pdc_reads;        /* PDC0 | PDC1 << 16 read-counter delta over ~1 frame */
++	uint32_t vram_test;        /* 0xE0 bit n = VRAM bank n write/readback ok | psc_vram << 16 */
++	uint32_t pdc_stat;         /* PDC0 0x7C | PDC1 0x7C << 16 after unblank */
++	uint32_t w2_cmd;           /* 0xE8 kernel -> ARM9 phase-2 command (W2_CMD_*) */
++	uint32_t w2_state;         /* ARM9 phase-2 state (W2_ST_*) */
++	uint32_t c1_sgi;           /* 0xF0 SGIs sent to wake core 1 */
++	uint32_t kpanic_led;       /* kernel wrote the panic LED (1) */
++	uint32_t reserved[1];      /* 0xF8 */
+ 	uint32_t seamless;         /* 0xFC, see DIAG_SEAMLESS_ADDR */
+ };
+ _Static_assert(sizeof(struct fll_boot_diag) == 0x100, "diag size");
+@@ -110,6 +135,7 @@ _Static_assert(sizeof(struct fll_boot_diag) == 0x100, "diag size");
+  * and the sync signals with the output forced black, init the panels and
+  * power them on within 4 frames, light the backlights, then unblank. */
+ #define LCMD_RELEASE     0x4C435231 /* "LCR1" LCD reset off + H/V sync on */
++#define LCMD_RESET       0x4C435230 /* "LCR0" back into reset, sync off, forced black (retry) */
+ #define LCMD_UNBLANK     0x4C435532 /* "LCU2" drop forced-black fill */
+ #define LCMD_DONE        0x4C434433 /* "LCD3" ARM11 leaves the LCD loop */
+ 
+@@ -122,6 +148,26 @@ _Static_assert(sizeof(struct fll_boot_diag) == 0x100, "diag size");
+ #define LSTEP_BL_ON      (1u << 5)  /* MCU backlights on written */
+ #define LSTEP_UNBLANKED  (1u << 6)  /* ARM11 acked LCMD_UNBLANK */
+ #define LSTEP_A11_TIMEOUT (1u << 7) /* ARM11 gave up waiting, unblanked alone */
++#define LSTEP_MCU_OFF_EV (1u << 8)  /* MCU reported LCD power off */
++#define LSTEP_MCU_ON_EV  (1u << 9)  /* MCU reported LCD power on */
++#define LSTEP_BL_EV      (1u << 10) /* MCU reported both backlights on */
++#define LSTEP_BL_STAT_OK (1u << 11) /* both LCD controllers report backlight on */
++#define LSTEP_RETRY      (1u << 12) /* first attempt failed checks, did it again */
++#define LSTEP_GPU_RESET  (1u << 13) /* ARM11 reset + re-initialised the GPU (libn3ds) */
++#define LSTEP_REV0       (1u << 14) /* a revision-0 panel: UNK11/HS serial init used */
++#define LSTEP_STAT_OK    (1u << 15) /* both LCD controllers report status OK (0x60 == 0) */
++
++/* diag->w2_cmd: written by the kernel after the SD hand-off (seamless) */
++#define W2_CMD_MOUNTED   0x4D4F554E /* "MOUN" Linux mounted the SD card: ARM9 is done */
++#define W2_CMD_GIVEBACK  0x47495645 /* "GIVE" Linux could not use it and let go: ARM9 records again */
++
++/* diag->w2_state (ARM9 phase-2 watcher) */
++#define W2_ST_WAITING    (1u << 0)  /* SD handed to Linux, waiting */
++#define W2_ST_RETAKEN    (1u << 1)  /* ARM9 re-initialised the SD card */
++#define W2_ST_SD_FAIL    (1u << 2)  /* ... and that failed */
++#define W2_ST_PANIC      (1u << 3)  /* kernel panic seen */
++#define W2_ST_EXIT       (1u << 4)  /* Linux mounted the card, ARM9 left */
++#define W2_ST_GIVEBACK   (1u << 5)  /* retaken because Linux gave the card back */
+ 
+ /* diag->c1_state */
+ #define C1_ENTERED       0xC1000001 /* core 1 reached smp_start */
+-- 
+2.39.5
+

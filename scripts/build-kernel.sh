@@ -13,7 +13,8 @@ mkdir -p "$KOUT"
 # the lines that matter.
 "$REPO/scripts/check-safety.sh" kconfig "$KOUT/.config"
 # Browser/Desktop mode needs these (desktop.sqfs on the SD card, /usr overlay)
-for o in CONFIG_SQUASHFS_XZ CONFIG_OVERLAY_FS CONFIG_BLK_DEV_LOOP CONFIG_INPUT_UINPUT; do
+for o in CONFIG_SQUASHFS_XZ CONFIG_OVERLAY_FS CONFIG_BLK_DEV_LOOP CONFIG_INPUT_UINPUT \
+	CONFIG_SOFTLOCKUP_DETECTOR CONFIG_DETECT_HUNG_TASK CONFIG_NINTENDO3DS_BOOTTRACE; do
 	grep -q "^$o=y" "$KOUT/.config" || { echo "kernel: $o did not stick" >&2; exit 1; }
 done
 

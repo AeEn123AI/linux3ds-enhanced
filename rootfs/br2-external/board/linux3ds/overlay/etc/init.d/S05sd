@@ -77,6 +77,8 @@ cleanup_temp_agb_firm() {
 	fi
 }
 
+kmsg() { echo "$*" > /dev/kmsg 2>/dev/null; }
+
 start() {
 	mkdir -p $SD
 	# Seamless (HOME Menu) boots: the ARM9 loader is still recording the
@@ -95,15 +97,49 @@ start() {
 		sleep 0.2; i=$((i + 1))
 	done
 	dev=/dev/mmcblk0p1; [ -b $dev ] || dev=/dev/mmcblk0
-	if ! mount -t vfat -o rw,noatime,flush,utf8 $dev $SD 2>/dev/null; then
+	if [ "$SEAMLESS" = 1 ]; then
+		# breadcrumbs: the ARM9 still watches the stage (phase 2)
+		if [ -b $dev ]; then
+			echo 0x82 > $bt/stage 2>/dev/null
+			kmsg "S05sd: $dev present after $i polls"
+		else
+			echo 0x8E > $bt/stage 2>/dev/null
+			kmsg "S05sd: no SD block device after $i polls"
+			ls -l /dev/mmcblk* /sys/class/mmc_host/ > /dev/kmsg 2>&1
+		fi
+	fi
+	if ! mount -t vfat -o rw,noatime,flush,utf8 $dev $SD 2>/tmp/sd-mount.err; then
 		echo "[3ds-wifi] could not mount the SD card - logging to RAM only" > /dev/console
+		if [ "$SEAMLESS" = 1 ]; then
+			[ -b $dev ] && echo 0x8F > $bt/stage 2>/dev/null
+			kmsg "S05sd: mount $dev failed: $(cat /tmp/sd-mount.err 2>/dev/null)"
+			# Phase 2: hand the card back to the ARM9, which keeps
+			# saving the kernel log to /linux/boot_trace.txt (LED
+			# blinks yellow). Linux runs on without the SD card.
+			if echo 1 > $bt/giveback 2>/dev/null; then
+				echo "[3ds-wifi] SD card handed back to the loader: it keeps writing the kernel log to /linux/boot_trace.txt" > /dev/console
+			fi
+		fi
 		return 0
+	fi
+	if [ "$SEAMLESS" = 1 ]; then
+		echo 0x83 > $bt/stage 2>/dev/null
+		echo 1 > $bt/sd_mounted 2>/dev/null
+		kmsg "S05sd: SD card mounted"
 	fi
 	cleanup_temp_agb_firm
 
 	# Apply saved kernel console log level (default 6)
 	ll=$(cfg LOG_LEVEL 6 | tr -dc 0-7 | cut -c1)
 	[ -n "$ll" ] && echo "$ll" > /proc/sys/kernel/printk 2>/dev/null
+
+	# Optional: turn a soft lockup / a task hung for 120 s into a panic, so
+	# the notification LED blinks red (off by default: hangs are only logged)
+	if [ "$(cfg HANG_PANIC 0)" = 1 ]; then
+		echo 1 > /proc/sys/kernel/softlockup_panic 2>/dev/null
+		echo 1 > /proc/sys/kernel/hung_task_panic 2>/dev/null
+		kmsg "S05sd: HANG_PANIC=1 (soft lockup / hung task -> panic)"
+	fi
 
 	mkdir -p $SDL/logs
 	n=$(cat $SDL/logs/counter.txt 2>/dev/null | tr -dc 0-9)
