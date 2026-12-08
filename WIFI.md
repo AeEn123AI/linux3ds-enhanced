@@ -155,6 +155,53 @@ Yes, several times. In order:
   plain, plus malformed inputs. The output is byte-identical to 3dslinux.org's
   `extract_wifi.py` on the same inputs (`tools/ar6014-fwextract/test_fwextract.py`).
   It hasn't been run on a real NWM dump (I don't have one, by design).
+  (Since v0.4.0 it works on Alfie's GodMode9 dump on hardware.)
+
+### 5a. The launcher's automatic NWM dump (status v0.4.2)
+
+The errors Alfie reported (`nwm: try 0004013020002D03 / hdr=0 exh=E0E046BE /
+code=E0C046F9 len=0 / pxiPmInit=D0401834`) come from an **old launcher
+build** (its log lines were written by the code before commit `ac0520b`).
+Every launcher since then found a valid GodMode9 `nwm.app` and skipped the
+dump, so the current multi-tier code (fs:USER single-shot ExeFS read, then
+Luma's `Loader` service, `PxiPM`, `fs:LDR`) has **never run on hardware**.
+
+Decoded (Result = level/summary/module/description bit fields):
+
+| Result | meaning | cause |
+|---|---|---|
+| `E0E046BE` | FS, InvalidArgument, desc 702 (invalid path) | `fs:USER` archive `0x2345678A` has no NCCH-header/ExHeader path (`type=3`) |
+| `E0C046F9` | FS, NotSupported, desc 761 (IncorrectExeFSReadSize) | ExeFS reads must be one read of the whole section (the old code read in chunks) |
+| `D0401834` | OS, WouldBlock, desc 52 | non-blocking `srv` lookup of a service whose sessions are all taken (`PxiPM` has one, held by Luma's `loader`) |
+
+**Giving our CIA more FS/service access in the RSF does not help:** the
+`fs:USER` view of `0x2345678A` is documented on 3dbrew as allowing RomFS,
+the HOME Menu data (icon/banner/logo) and seed checks, whatever the access
+bits; the ExHeader and `.code` reads are `fs:LDR`/FSPXI-only (so the
+fs:USER `.code` tier is expected to fail too, it stays as a cheap first try). Luma's `sm` doesn't check service ACLs anyway, so the
+RSF list was never the limit; the session limits are. That's why the launcher
+uses Luma's own `Loader` service (2 sessions, `pm` holds one) and, guarded
+by a Luma k11 extension check, its session-steal SVC. NAND stays read-only on
+every path (`FS_OPEN_READ`, `scripts/check-safety.sh` checks the ExHeader
+has no NAND write access).
+
+v0.4.2 test: *Tools → Dump NWM Firmware* re-dumps into
+`/linux/nwm-launcher.app` when a valid `nwm.app` exists and compares the
+sha256 of the four firmware blobs (`fw=`) and of the decompressed `.code`
+with the GodMode9 file. The GodMode9 script stays the documented fallback.
+
+**Plan B if the launcher route fails on hardware (not implemented):** dump
+from `firm_linux_loader`'s ARM9 side before Linux starts. It already has
+SD FatFs; it would need read-only CTRNAND access (FatFs on the NAND
+partition with the console's CTRNAND keyslot 0x04/0x05 set up by boot9 /
+Luma, which survive into a payload), then decrypt the NWM `.app`'s NCCH
+(ExHeader + ExeFS with keyslot 0x2C, original NCCH crypto, or a seed-less
+0x25 for 7.x crypto; NWM uses the original crypto as far as we know,
+unverified) and write `nwm.app` to SD. GodMode9 does exactly this, so its
+code is the reference. Cost: NAND read code back in the loader, which the
+safety checks currently forbid entirely; it would need a read-only sector
+reader with no write path compiled in, and the check script extended to
+prove that. That's why it is only a plan for now.
 
 ## 6. Safety analysis (NAND)
 

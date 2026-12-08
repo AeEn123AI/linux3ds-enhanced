@@ -4,25 +4,38 @@ This boots **Linux 7.3.7** directly on the Nintendo 3DS (no Horizon) with the
 built-in Atheros AR6014 WiFi brought up automatically and detailed logs written
 to the SD card.
 
+> [!WARNING]
+> **Seamless boot (BOOT LINUX in the HOME Menu app) does not work yet.** On
+> the last hardware test (v0.4.1) it gave a black top screen and a noisy
+> bottom screen. To use Linux, boot it from the **chainloader menu**: power
+> off, hold **START**, press **POWER**, pick `linux3ds_enhanced`. The CIA is
+> still the easiest way to install/update the SD files, set up WiFi and read
+> logs; its BOOT LINUX button is only a *test run* that records a trace
+> until this warning is removed.
+
 You can use either:
-* **Option A — Seamless CIA launcher (`linux3ds-enhanced-cia.zip`, recommended):**
-  install one CIA with FBI, open **linux3ds-enhanced** from the HOME Menu, let it auto-dump
-  the WiFi firmware and auto-import your saved 3DS WiFi slots (both read-only),
-  optionally tweak settings, and tap **BOOT LINUX** — no `START+POWER` or
-  GodMode9 needed.
+* **Option A — CIA launcher (`linux3ds-enhanced-cia.zip`):**
+  install one CIA with FBI, open **linux3ds-enhanced** from the HOME Menu, let it
+  install the SD files, dump the WiFi firmware and import your saved 3DS WiFi
+  slots (both read-only), optionally tweak settings, then boot with
+  `START+POWER` → `linux3ds_enhanced` (seamless **BOOT LINUX** is not working yet,
+  see above).
 * **Option B — Manual fallback (`linux3ds-enhanced-sd.zip`):** extract to SD, run
   the GodMode9 script, edit `wpa_supplicant.conf`, and boot via `START+POWER`
   from Luma's chainloader.
 
-> **Hardware qualification note:** All host unit tests (10/10 under ASan/UBSan),
+> **Hardware qualification note:** All host unit tests (12/12 under ASan/UBSan),
 > Luma3DS `patchAgbFirm` simulations (v13.3.3 / v13.4 / v13.5), the 3-boot QEMU
 > `mac80211_hwsim` WiFi test, and the Azahar emulator CIA test pass. Initial
 > testing on a retail New 3DS XL (Luma3DS v13.x) confirmed **FBI CIA install,
 > launcher boot, RomFS→SD setup, and read-only 3DS CFG WiFi slot auto-import
 > (`3 slots, country=GB`)**, and uncovered the retail NWM dump quirks fixed
-> below. Still **untested on real hardware**: the updated multi-tier NWM
-> auto-dump, the synthetic `/luma/agb.firm` firmlaunch transition, LCD backlight
-> state after firmlaunch, real AR6014 SDIO bring-up, and MCU reboot (`home`).
+> below. Since then the chainload boot (`START+POWER`), AR6014 WiFi, the
+> console, NetSurf and XFCE all work on a New 3DS XL. Still **not working /
+> untested on real hardware**: seamless boot (the `/luma/agb.firm` firmlaunch
+> reaches the kernel, but the screens stay dark), and the multi-tier NWM
+> auto-dump (every console tested so far already had a GodMode9 `nwm.app`,
+> so the current code never ran; see the v0.4.2 test steps).
 > If seamless boot or auto NWM dump hits a snag, the manual fallback files are
 > already installed on your SD card.
 
@@ -68,7 +81,7 @@ first (e.g. to `/linux-old`).
 
 ---
 
-## Option A: Seamless CIA launcher (recommended)
+## Option A: CIA launcher (installs everything; boot with START+POWER for now)
 
 ### What you need
 
@@ -221,9 +234,11 @@ switches tabs, **START** boots, **B** exits):
 
 ### 4. Boot Linux & return to HOME
 
-1. Tap **`>_ BOOT LINUX`** (or press **START**).
-2. Luma firmlaunches the temporary wrapper into `firm_linux_loader` and then
-   Linux 7.3.7 on the top screen.
+1. **Use the chainloader:** power off, hold **START**, press **POWER**, pick
+   `linux3ds_enhanced`. (The launcher's **`>_ BOOT LINUX`** button is marked
+   *not working, use START+POWER*; it asks for confirmation and only does a
+   seamless *test* boot that records `/linux/boot_trace.txt`.)
+2. `firm_linux_loader` starts Linux 7.3.7 on the top screen.
 3. Lines starting with `[3ds-wifi]` report each step: `/luma/agb.firm` cleanup,
    SD logging, SDIO card found, `wlan0` up, scan result, associated, IP address
    (DHCP or static), ping, internet, SSH.
@@ -286,11 +301,18 @@ on state change):
 | **`L + A`** or **`SELECT + A`** | **`Ctrl+L`** (clear screen) |
 | **`R`** | Toggle `ABC` ↔ `SYM` keyboard page |
 
-**If it hangs, panics, or the screens stay dark after firmlaunch:** watch the
-3DS **notification LED** (right hinge):
+**If it hangs, panics, or the screens stay dark:** watch the 3DS
+**notification LED** (right hinge). Solid colours are boot stages; **blinking**
+always means something went wrong (or, yellow, that the loader took the SD
+card back to save logs):
 
-| LED color | Stage |
+| LED | Meaning |
 |---|---|
+| **Red, fast blink (2×/s)** | **Kernel panic** (any boot mode; set by the kernel's panic handler with a polled I2C write, or by the ARM9 watcher on seamless boots). Logs: `kmsg.log` if the SD was mounted, else `/linux/boot_trace.txt` (seamless). |
+| **Orange, slow blink (every 2 s)** | **Kernel oops** (a bug, the system may still run or hang soon). A later panic switches it to the red blink. |
+| **Yellow, slow blink (every 2 s)** | *Seamless only:* Linux could not mount the SD card and gave it back to the ARM9 loader, which keeps writing the kernel log to `/linux/boot_trace.txt` (about once a second). Wait ~30 s before holding POWER. |
+| Off, and the console does nothing | a hang with no panic (e.g. after `echo freeze > /sys/power/state`). With `HANG_PANIC=1` in `config.txt` soft lockups / hung tasks become panics (red blink). |
+| *Solid colours, in boot order:* | |
 | Off (no flash) | Failed before `firm_linux_loader` ARM9 entry (Luma/wrapper stage) |
 | **Blue** | ARM9 entered; waiting for ARM11 GIC/SMP/L2C/LCD init |
 | **Cyan** | ARM11 ready (`SYNC_FB_RDY`); I2C LCD + backlight init finished |
@@ -307,12 +329,28 @@ on state change):
 | **Light blue / white** | userspace is running (`/init`, then `S05sd`) |
 | **Mint** | userspace asked for the SD card: trace saved, ARM9 releases the card |
 | **Green** again | SD card handed to Linux; turns off when `S05sd` has mounted it |
+| *any boot, after the SD is mounted:* | |
+| Off | normal: Linux is running (the panic / oops blinks above override this) |
+
+The loader's solid **Red** (file/SD error) never blinks, so it can't be
+confused with a kernel panic.
+
+`HANG_PANIC=1` (off by default, add it to `/linux/config.txt` yourself):
+`S05sd` sets `kernel.softlockup_panic` and `kernel.hung_task_panic`, so a CPU
+stuck for ~20 s or a task blocked for 120 s panics (red blink) instead of
+hanging silently. Useful for `echo freeze > /sys/power/state`-style hangs
+(sleep itself is still not supported).
 
 On seamless boots (v0.4.1+) the ARM9 loader keeps recording the kernel's
 progress and its **whole log** (24 KiB, full log level) to
 `/linux/boot_trace.txt` until userspace asks for the SD card (`S05sd`), so
 even a hang with garbled screens leaves a trace, and the trace shows whether
-userspace was reached (`/init` writes stage `0x80`, `S05sd` `0x81`). The
+userspace was reached (`/init` writes stage `0x80`, `S05sd` `0x81`). Since
+v0.4.2 the ARM9 also stays in a *phase 2* after the hand-over: if `S05sd`
+cannot mount the card (stage `0x8F`) the kernel gives it back and the ARM9
+writes the log again every second (yellow blink); if the kernel panics it
+writes a final copy (red blink). Stages `0x82` (card found) / `0x83`
+(mounted) / `0x8E` (no card device) are the new `S05sd` breadcrumbs. The
 kernel log is also printed on the top screen until then, which shows at a
 glance whether the top screen works.
 
@@ -401,8 +439,8 @@ while the desktop runs.
 
 1. Install the CIA and open the launcher once (it copies `xfce.sqfs`).
 2. *Boot* tab: **Start Screen = Desktop (XFCE)**, **Boot Mode = Shell**,
-   tap **BOOT LINUX** (or `START+POWER` → `linux3ds_enhanced` if seamless
-   boot still fails on your console).
+   then boot with `START+POWER` → `linux3ds_enhanced` (seamless BOOT LINUX
+   is not working yet).
 3. Wait up to ~2 minutes. Check: does the desktop show with the panel at
    the bottom and correct proportions (round icons look round)? Circle pad
    pointer, A/B clicks, keyboard typing into Terminal, Pad trackpad, START
@@ -411,38 +449,48 @@ while the desktop runs.
 5. Send back `/linux/logs/NNN/` (`desktop.log`, `xvfb.log`,
    `desktop-mem-*.txt`) and a photo of each desktop.
 
-### Seamless-boot test for this build (v0.4.1, please do in this order)
+### Test steps for v0.4.2 (please do in this order)
 
-What changed since v0.3.0 / v0.4.0: the loader now powers the LCDs up in
-the order open_agb_firm uses (output forced black while the panels sync,
-the cause of the noise), core 1 gets a CP15 reset before it waits for
-Linux, the kernel re-points both screens at its framebuffers and logs the
-display registers, and the boot trace keeps going until userspace.
+Seamless boot is still marked **not working**. v0.4.2 fixes what the v0.4.1
+trace proved (CPU1: the loader's diagnostics block overwrote Horizon's
+core-1 park code, so core 1 never got the start signal; WiFi: Horizon had
+powered the chip off) and replaces the screen bring-up with open_agb_firm's
+exact order, with read-backs of every step so the next trace says where it
+fails.
 
-1. Install the new CIA over the old one with FBI, open **linux3ds-enhanced**
-   once (it updates the SD files).
-2. *Boot* tab: **Start Screen = Console**, **Boot Mode = Shell**. Tap
-   **BOOT LINUX**.
-3. Watch the LED and both screens. Expected if the fix works: loader text,
-   then kernel messages scrolling on the top screen (this build prints the
-   whole kernel log on seamless boots until the SD card is handed over),
-   then the console and the keyboard, LED off.
-4. Whatever happens, after ~1 minute (hold POWER if it hung) open the
-   launcher again and send back:
-   * `/linux/boot_trace.txt` and `/linux/logs/boot_trace_last.txt`
+1. **Chainload first (must be unchanged):** install the new CIA with FBI,
+   open **linux3ds-enhanced** once (updates the SD files), power off, hold
+   **START** + **POWER**, pick `linux3ds_enhanced`. Check the console and
+   WiFi come up as before. Type `cat /sys/devices/system/cpu/online` (expect
+   `0-3`), then `bye`.
+2. **NWM re-dump test:** open the launcher → *Tools* → **Dump NWM Firmware**.
+   Because you already have a working `nwm.app` (from GodMode9), the launcher
+   now writes its own dump to `/linux/nwm-launcher.app` and compares it with
+   yours. The dialog says **MATCH** or **MISMATCH**; the full sha256 lines are
+   in `/linux/logs/launcher.log` (`tools: existing nwm.app ... fw=` and
+   `tools: dumped NWM ... fw=... compare-with-nwm.app=...`). Your `nwm.app`
+   is never replaced. On a PC you can also run
+   `sha256sum nwm.app nwm-launcher.app` (the files can differ in header and
+   compression even when the firmware matches; the `fw=` hash is the one that
+   counts). If it fails, the log has one `nwm:` line per step with the decoded
+   error.
+3. **Seamless test run:** *Boot* tab: **Start Screen = Console**, **Boot Mode =
+   Shell**. Tap **BOOT LINUX**, confirm **Test boot anyway**. Watch the LED and
+   both screens for ~1 minute (see the LED table above; note any blinking).
+4. Hold POWER to turn off if it hung. Power on normally, open the launcher
+   once (it decodes the trace), then send back:
+   * `/linux/boot_trace.txt` (the raw trace, most important) and
+     `/linux/logs/boot_trace_last.txt`
    * `/linux/logs/launcher.log`
    * the newest `/linux/logs/NNN/` folder if one was created
-     (`boot_info.txt` says `boot=seamless` and how many CPUs were online)
-   * last LED colour + photo of the screens
-5. If the console came up: type `cat /sys/devices/system/cpu/online`
-   (`0-3` = all four cores) and `dmesg | grep ctr-` and send a photo.
-6. Only after that, a `START+POWER` → `linux3ds_enhanced` boot to check the
-   chainloader path still works (it should be unchanged; its `kmsg.log` now
-   has one `ctr-lcd chainload:` register line to compare with).
+   * `/linux/nwm-launcher.app` is **not** needed (it is your console's
+     firmware); just the MATCH/MISMATCH result
+   * the LED colour (solid or blinking) and a photo of both screens
+5. If the console came up on the seamless boot: `cat /sys/devices/system/cpu/online`
+   and `dmesg | grep -E 'ctr-(lcd|wifi)|CPU1'`, photo please.
 
-**Known issue:** on seamless boots the kernel may only get 3 of the 4 New 3DS
-cores ("CPU1: failed to come online", fix attempted in v0.4.1, unconfirmed).
-Use `START+POWER` for all four.
+You can copy the files with a PC, or over WiFi with **ftpd** (open ftpd on the
+3DS, connect your FTP client to the address it shows, go to `/linux`).
 
 ---
 
@@ -532,10 +580,11 @@ proxy auth is set), or `/linux/config.txt` (if `ROOT_PASSWORD` is set).**
 - [ ] Did first-run auto-setup succeed?
   - [ ] SD files installed?
   - [ ] Automatic read-only **NWM dump** worked (or what hex `code=`/`exh=` error)?
+  - [ ] *Tools → Dump NWM Firmware* re-dump: **MATCH** with the GodMode9 `nwm.app`?
   - [ ] Automatic **3DS WiFi slot import** picked up your slot(s) + country code?
-- [ ] Did tapping **BOOT LINUX** seamlessly firmlaunch (without holding START)?
-  - [ ] Did the screens light up and show loader/Linux text?
-  - [ ] If seamless boot failed, did `START+POWER` → `linux3ds_enhanced` work?
+- [ ] Did `START+POWER` → `linux3ds_enhanced` boot as before (all 4 cores)?
+- [ ] Seamless **BOOT LINUX** test run (not working yet): screens? LED
+      (solid/blinking, colour)? `/linux/boot_trace.txt` sent?
 - [ ] Did `/luma/agb.firm` auto-remove/restore after booting Linux?
 - [ ] Did typing `home` cleanly reboot back to the 3DS HOME Menu?
 - [ ] Zip of `/linux/logs/NNN/` + `/linux/logs/launcher.log` (and a photo of the

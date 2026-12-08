@@ -49,20 +49,27 @@ X/Y = wheel, L + circle pad = scroll), the **bottom screen is the keyboard**
 mouse. A short press of **POWER** shuts down cleanly (`ctr-powerd`; on the
 desktops it opens a Power dialog); holding POWER still forces power off.
 
-**Known issue (seamless boot):** after the HOME Menu boot the kernel may only
-bring up 3 of the 4 New 3DS CPU cores ("CPU1: failed to come online"). A fix
-is in v0.4.1 but not yet confirmed on hardware. Boot with `START+POWER`
-(Luma chainloader) for all four. See [docs/HW_TEST.md](docs/HW_TEST.md).
+**Seamless boot status (v0.4.2):** not working yet, so the launcher's BOOT
+LINUX button says *not working, use START+POWER* and only does a test run that
+records a trace. The v0.4.1 hardware trace showed three separate problems:
+core 1 never started (fixed: the loader's diagnostics block overwrote
+Horizon's core-1 park code), the WiFi chip was powered off by Horizon (fixed:
+re-powered on seamless boots), and dark screens (still open: v0.4.2 uses
+open_agb_firm's exact LCD power-up order and records read-backs of every step).
+Use `START+POWER` → `linux3ds_enhanced`. See [docs/HW_TEST.md](docs/HW_TEST.md).
+
+**Notification LED:** a kernel panic makes it blink red fast, an oops blinks
+orange slowly, on every boot mode (table in [docs/HW_TEST.md](docs/HW_TEST.md)).
 
 ## What this is built from
 
 | part | source | our changes |
 |---|---|---|
-| kernel | Linux **v7.3.7** + the 81 3DS/WiFi commits of [Peugeot205GTI/linux-3DS](https://github.com/Peugeot205GTI/linux-3DS) (7.2-based, AR6014 WiFi by techflashYT), cherry-picked without conflicts | `patches/linux/`: NAND guard, NVRAM disabled, O= build fix, per-controller SDIO tracing |
+| kernel | Linux **v7.3.7** + the 81 3DS/WiFi commits of [Peugeot205GTI/linux-3DS](https://github.com/Peugeot205GTI/linux-3DS) (7.2-based, AR6014 WiFi by techflashYT), cherry-picked without conflicts | `patches/linux/`: NAND guard, NVRAM disabled, O= build fix, per-controller SDIO tracing, seamless-boot trace/watcher, panic/oops LED |
 | loader | [Peugeot205GTI/firm_linux_loader](https://github.com/Peugeot205GTI/firm_linux_loader) | read-only FatFs, NAND sector I/O removed |
 | ARM9 side | [Peugeot205GTI/arm9linuxfw](https://github.com/Peugeot205GTI/arm9linuxfw) | deny-by-default register access (was: any register writable) |
 | userland | buildroot 2026.11, `rootfs/br2-external` | initramfs with `iw`, `wpa_supplicant`, `udhcpc`, `dropbear`, auto SD-logged WiFi test, static IP/DNS/MTU/proxy profile support, temp `/luma/agb.firm` auto-cleanup, `home` (reboot to HOME) / `bye` helpers, `ctr-osk` keyboard/trackpad, `ctr-mouse` (circle pad mouse), `ctr-powerd` (power button) |
-| firmware | the user's own NWM module (auto-dumped read-only by launcher, or GodMode9 fallback) | `tools/ar6014-fwextract` (on-device RAM extraction) + matching validator in `launcher/source/nwm_fw.c` |
+| firmware | the user's own NWM module (GodMode9 script, or the launcher's read-only auto-dump, which is still unconfirmed on hardware) | `tools/ar6014-fwextract` (on-device RAM extraction) + matching validator in `launcher/source/nwm_fw.c` |
 | CIA launcher | `launcher/` (libctru, Title ID `000400000F4C3300`) + `agb_wrapper/` (adapted from [Igor-Domin/open_agb_firm](https://github.com/Igor-Domin/open_agb_firm)) | first-run RomFS→SD installer, read-only NWM dump, read-only 3DS CFG WiFi slot auto-import (Open/WEP/WPA/WPA2, priorities, static IP/DNS/MTU/proxy), touch+button settings UI & redacted log viewer, seamless Luma3DS firmlaunch (v13.3.3 / v13.4 / v13.5) |
 
 ## Build
