@@ -7,7 +7,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 
-#define L3DS_LAUNCHER_VERSION "0.4.1"
+#define L3DS_LAUNCHER_VERSION "0.4.2"
 
 typedef enum {
 	L3DS_BOOT_AUTO_WIFI = 0,   /* AUTO_TEST=1: run wifi-test automatically */
