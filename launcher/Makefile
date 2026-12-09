@@ -14,7 +14,22 @@ APP_LONG_TITLE := Linux 7.3.7 on 3DS: WiFi, desktop, browser
 APP_AUTHOR := linux3ds-enhanced
 APP_ICON := $(TOPDIR)/assets/icon.png
 APP_BANNER_IMG := $(TOPDIR)/assets/banner.png
+APP_BANNER_CGFX := $(TOPDIR)/assets/banner.cgfx
 APP_BANNER_WAV := $(TOPDIR)/assets/audio.wav
+
+# HOME Menu banner: BANNER=3d (default) is the spinning 3D Tux model,
+# assets/banner.cgfx (made by banner/build.sh, see banner/README.md);
+# BANNER=static is the old flat picture, assets/banner.png.
+BANNER ?= 3d
+ifeq ($(BANNER),3d)
+BANNER_SRC := $(APP_BANNER_CGFX)
+BANNER_ARG := -ci
+else ifeq ($(BANNER),static)
+BANNER_SRC := $(APP_BANNER_IMG)
+BANNER_ARG := -i
+else
+$(error BANNER must be 3d or static, not "$(BANNER)")
+endif
 APP_RSF := $(TOPDIR)/assets/cia.rsf
 
 MAKEROM ?= makerom
@@ -71,7 +86,7 @@ ifneq ($(wildcard $(ROMFS_DIR)/manifest.txt),)
 export _3DSXFLAGS += --romfs=$(ROMFS_DIR)
 endif
 
-.PHONY: all cia banner clean $(BUILD)
+.PHONY: all cia banner clean $(BUILD) FORCE
 
 all: $(BUILD)
 
@@ -79,10 +94,16 @@ $(BUILD):
 	@mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 
-$(OUTPUT).bnr: $(APP_BANNER_IMG) $(APP_BANNER_WAV)
+# (always remade: BANNER may change between runs)
+$(OUTPUT).bnr: $(BANNER_SRC) $(APP_BANNER_WAV) FORCE
 	@command -v "$(BANNERTOOL)" >/dev/null 2>&1 || { \
 		echo "bannertool not found (set BANNERTOOL=/path/to/bannertool)"; exit 1; }
-	@"$(BANNERTOOL)" makebanner -i "$(APP_BANNER_IMG)" -a "$(APP_BANNER_WAV)" -o "$@"
+	@"$(BANNERTOOL)" makebanner $(BANNER_ARG) "$(BANNER_SRC)" -a "$(APP_BANNER_WAV)" -o "$@"
+	@echo "banner: $(BANNER) ($(notdir $(BANNER_SRC)))"
+
+banner: $(OUTPUT).bnr
+
+FORCE:
 
 cia: all $(OUTPUT).bnr
 	@test -f "$(ROMFS_DIR)/manifest.txt" || { \

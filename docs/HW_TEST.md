@@ -492,6 +492,42 @@ fails.
 You can copy the files with a PC, or over WiFi with **ftpd** (open ftpd on the
 3DS, connect your FTP client to the address it shows, go to `/linux`).
 
+### Test steps for the 3D HOME Menu banner (branch `banner-3d`)
+
+The test CIA `linux3ds-enhanced-banner3d.cia` is v0.4.2 with only the HOME
+Menu banner changed (same code, same romfs): a spinning 3D Tux instead of the
+flat picture. A banner the HOME Menu cannot handle can freeze or crash it as
+soon as the title is selected, so test it like this:
+
+1. The HOME Menu caches banners: in FBI → *Titles*, select
+   **linux3ds-enhanced** → *Delete Title* first (your SD files under
+   `/linux` stay), then install `linux3ds-enhanced-banner3d.cia` with FBI.
+   Leave FBI with HOME; don't highlight the new icon yet.
+2. Select **linux3ds-enhanced** on the HOME Menu. Expected: the chime plays
+   once and the top screen shows Tux turning (one turn every 6 s, bobbing a
+   little), over and over without a jump; nothing black or flickering; with
+   the 3D slider up he stands out a little.
+3. Move the cursor off and back on it several times, open and close the
+   launcher, suspend/close it with HOME. The HOME Menu must never freeze or
+   crash. Report what you see (photo or video please).
+
+**If the HOME Menu freezes or crashes** (or Luma shows an exception screen):
+
+1. Hold POWER ~10 s to switch off.
+2. Power on, but don't let the cursor land on linux3ds-enhanced. If the HOME
+   Menu starts with it highlighted and crashes again, power on once without
+   the SD card (the cursor moves to a built-in app), switch off, put the SD
+   card back.
+3. Open **FBI** from another icon (or from the Homebrew Launcher), *Titles* →
+   **linux3ds-enhanced** → *Delete Title*, then install the normal
+   `linux3ds-enhanced.cia` (v0.4.2 release, flat banner) again. Other ways to
+   remove it: System Settings → *Data Management* → *Nintendo 3DS* →
+   *Software* → linux3ds-enhanced → *Delete*; or GodMode9 (hold START at
+   power-on, pick GodMode9) → HOME → *Title manager* → *[A:] SD CARD* → linux3ds-enhanced
+   (`000400000F4C3300`) → *Manage title...* → uninstall.
+4. A CIA with the old flat banner is one build flag away:
+   `make -C launcher cia BANNER=static`.
+
 ---
 
 ## Option B: Manual SD fallback (`linux3ds-enhanced-sd.zip`)

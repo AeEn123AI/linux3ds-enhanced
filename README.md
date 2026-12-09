@@ -141,3 +141,5 @@ See [docs/HW_TEST.md](docs/HW_TEST.md).
 ## Licence and credits
 
 GPL-2.0 (see `LICENSE`), the same as the Linux kernel these patches apply to. Everything here was written by AI (Claude and Gemini agents) for [AeEn123](https://github.com/AeEn123) and tested on his New 3DS XL. It builds on [Peugeot205GTI/linux-3DS](https://github.com/Peugeot205GTI/linux-3DS), the linux-3ds project and Luma3DS / open_agb_firm. No Nintendo firmware is included: the WiFi firmware is dumped read-only from your own console at runtime.
+
+The CIA's HOME Menu banner is a spinning 3D Tux: the model is "Tux" by durmieu ([OpenGameArt](https://opengameart.org/content/tux), CC-BY 3.0), and Tux was drawn by Larry Ewing (lewing@isc.tamu.edu) with The GIMP. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) and [launcher/banner/README.md](launcher/banner/README.md).

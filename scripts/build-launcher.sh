@@ -82,6 +82,11 @@ add_manifest() {
 
 # 4. Run launcher build (.elf, .3dsx with embedded romfs, .bnr, .smdh, .cia)
 make -C "$REPO/launcher" ROMFS_DIR="$STAGE" clean cia
+# The HOME Menu banner (3D model by default, BANNER=static for the flat one):
+# a bad one can crash the HOME Menu, so check the packed .bnr too.
+if command -v python3 >/dev/null; then
+	python3 "$REPO/launcher/banner/banner3d/cgfx_check.py" "$REPO/launcher/linux3ds_launcher.bnr" --quiet
+fi
 
 # 5. NAND safety gate on launcher ELF, source, and RSF
 "$REPO/scripts/check-safety.sh" launcher \

@@ -13,6 +13,7 @@ __pycache__/
 /launcher/linux3ds_launcher.smdh
 /launcher/tests/test_core
 /launcher/Makefile.bak
+/launcher/banner/preview.gif
 
 /hw-logs/
 /CONTINUE*.txt
