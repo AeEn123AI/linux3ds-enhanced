@@ -494,18 +494,21 @@ You can copy the files with a PC, or over WiFi with **ftpd** (open ftpd on the
 
 ### Test steps for the 3D HOME Menu banner (branch `banner-3d`)
 
-The test CIA `linux3ds-enhanced-banner3d.cia` is v0.4.2 with only the HOME
+The first test CIA, `linux3ds-enhanced-banner3d.cia`, **crashed the HOME
+Menu** of a New 3DS XL (2026-12-10): almost certainly because its texture data was
+not 0x80-aligned (see `launcher/banner/README.md`). `linux3ds-enhanced-banner3d-fix.cia` fixes
+that and has not been on a console yet. It is v0.4.2 with only the HOME
 Menu banner changed (same code, same romfs): a spinning 3D Tux instead of the
 flat picture. A banner the HOME Menu cannot handle can freeze or crash it as
 soon as the title is selected, so test it like this:
 
 1. The HOME Menu caches banners: in FBI → *Titles*, select
    **linux3ds-enhanced** → *Delete Title* first (your SD files under
-   `/linux` stay), then install `linux3ds-enhanced-banner3d.cia` with FBI.
+   `/linux` stay), then install `linux3ds-enhanced-banner3d-fix.cia` with FBI.
    Leave FBI with HOME; don't highlight the new icon yet.
 2. Select **linux3ds-enhanced** on the HOME Menu. Expected: the chime plays
-   once and the top screen shows Tux turning (one turn every 6 s, bobbing a
-   little), over and over without a jump; nothing black or flickering; with
+   once and the top screen shows Tux turning (one turn about every 5 s, bobbing
+   a little), over and over without a jump; nothing black or flickering; with
    the 3D slider up he stands out a little.
 3. Move the cursor off and back on it several times, open and close the
    launcher, suspend/close it with HOME. The HOME Menu must never freeze or

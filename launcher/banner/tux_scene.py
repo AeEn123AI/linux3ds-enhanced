@@ -21,8 +21,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ban
 from gltfw import Gltf, Mesh, quat_from_euler  # noqa: E402
 from gltfr import Glb  # noqa: E402
 
-SPIN = 6.0          # seconds per turn (one loop)
-BOB = 0.35          # units up and down, twice per turn
+# The HOME Menu itself turns every banner about the vertical axis, clockwise seen
+# from above, about once in 8 s. Turn the same way (the other way they cancel out):
+# together Tux goes round in about 5 s.
+SPIN = 12.0         # seconds per turn of our own (one loop)
+BOB = 0.35          # units up and down, four times per loop
 HEIGHT = 16.5       # units tall (the top screen shows y -11..13 at z = 0; the status bar starts at y 11)
 CENTRE_Y = 1.0      # the screen's middle at z = 0 is y = 1
 TEX = 256           # texture size (pycgfx / HOME Menu limit)
@@ -58,13 +61,13 @@ def main(src, outdir):
     tux = g.node("Tux", g.mesh("Tux", mesh, mat), translation=(0, CENTRE_Y, 0))
     n = int(round(SPIN / STEP))
     times = [k * STEP for k in range(n + 1)]
-    bob = [(t, (0.0, CENTRE_Y + BOB * math.sin(4 * math.pi * t / SPIN), 0.0)) for t in times]
-    turn = [(t, quat_from_euler(0, 2 * math.pi * t / SPIN, 0)) for t in times]
+    bob = [(t, (0.0, CENTRE_Y + BOB * math.sin(8 * math.pi * t / SPIN), 0.0)) for t in times]
+    turn = [(t, quat_from_euler(0, -2 * math.pi * t / SPIN, 0)) for t in times]
     g.animate(tux, translation=bob, rotation=turn)
     os.makedirs(outdir, exist_ok=True)
     open(os.path.join(outdir, "banner.glb"), "wb").write(g.glb())
     cfg = {
-        "euler_rotation": {"Tux": [[0.0, 0.0, 0.0, 0.0], [SPIN, 0.0, 2 * math.pi, 0.0]]},
+        "euler_rotation": {"Tux": [[0.0, 0.0, 0.0, 0.0], [SPIN, 0.0, -2 * math.pi, 0.0]]},
         "ambient": {"default": 0.45},
         "light_dir": [0.4, -0.45, -0.8],
         "budget": {"triangles": 1000, "materials": 1, "animated_nodes": 1},

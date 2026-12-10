@@ -9,7 +9,7 @@ loads:
     header, LZ11 decompression of every CGFX, the CWAV header (2 channels,
     at most 3 s) and its 0x10 alignment;
   * every relative pointer lands inside the file, objects are 4-byte aligned,
-    IMAG blobs (vertex, index, texture data) are 16-byte aligned, strings are
+    IMAG blobs (vertex, index data) are 16-byte aligned, textures 0x80, strings are
     NUL-terminated, no two parsed objects overlap;
   * every DICT resolves every one of its names by the console's Patricia
     walk;
@@ -363,6 +363,10 @@ def parse_texture(r, a, label):
         r.obj(img, 0x20, label + " image")
         ih, iw = r.u32(img), r.u32(img + 4)
         data, at = r.blob(img + 8, label + " pixels", align=16)
+        if at % 0x80:
+            # the GPU reads it in place; on consoles 0x20, 0x30 and 0x70 froze / crashed the
+            # HOME Menu, 0x00 works (so did one banner at 0x40). Emulators accept anything.
+            r.err("%s: pixels at %#x are not 0x80-aligned (%#x over): crashes the HOME Menu" % (label, at, at % 0x80))
         t["data"], t["data_at"] = data, at
         w, h, f = t["width"], t["height"], t["format"]
         if (ih, iw) != (h, w):

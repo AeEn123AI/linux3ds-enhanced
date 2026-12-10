@@ -20,11 +20,15 @@ real consoles):
 - materials are matte (pycgfx's strong PBR specular stage is bypassed), get
   an ambient fill, and the single light is turned to come from the upper
   left, so nothing turned away from the camera goes black;
+- texture data starts on a 0x80-byte boundary. pycgfx only aligns to 0x10,
+  so where a texture lands depends on the length of every name and array
+  before it. The HOME Menu uses the texture in place and hands its address to
+  the GPU, and a texture that is not aligned freezes / crashes a real HOME
+  Menu the moment the title is selected (both of our first banners, at 0x20
+  and 0x70; emulators do not care). See ../README.md;
 - every Transform animation track marks its unused rotation-W slot as
-  inexistent (bit 22), as retail-style files do; pycgfx leaves it looking
-  like a curve with a null pointer;
-- the IMAG block's size counts its 8-byte header, as in retail files and
-  bannertool's static banner (pycgfx leaves it out);
+  inexistent (bit 22) and the IMAG block's size counts its 8-byte header,
+  as the HOME Menu's own CGFX files do (pycgfx does neither; harmless);
 - optional Y-axis billboarding for flat sprites (BillboardMode.YAxial),
   as the hardware-tested banners use for their logos.
 
@@ -42,6 +46,7 @@ import sys
 LIMIT = 0x80000
 MIN_SCALE = 0.05
 ROT_W_INEXISTENT = 1 << 22
+DATA_ALIGN = 0x80    # texture data (GPU requirement; see the module docstring)
 
 
 def lookup_failures(info):
@@ -71,6 +76,34 @@ def lookup_failures(info):
     return failures
 
 
+def write_aligned(cgfx):
+    """pycgfx's write(), with all IMAG data on DATA_ALIGN boundaries of the file.
+
+    (The HOME Menu loads the CGFX at a 0x80-aligned address, so file offsets
+    and addresses agree modulo 0x80.)
+    """
+    from cgfx.shared import StringTable
+
+    class ImagTable(StringTable):
+        @staticmethod
+        def correct(s):
+            return bytes(s) + b"\0" * (-len(s) % DATA_ALIGN)
+
+    strings, imag = StringTable(), ImagTable()
+    offset = strings.prepare(cgfx.prepare(0, strings, imag))
+    extra = -(offset + 8) % DATA_ALIGN      # the IMAG header is 8 bytes
+    strings.padding += extra
+    strings.total += extra
+    offset += extra
+    cgfx.data.section_size = offset - cgfx.data.offset
+    cgfx.header.nr_blocks = 2
+    imag.offset, imag.padding = offset + 8, 0
+    cgfx.header.file_size = offset + 8 + imag.total
+    data = cgfx.write(strings, imag) + strings.write()
+    assert len(data) == offset and not (offset + 8) % DATA_ALIGN
+    return data + b"IMAG" + (imag.total + 8).to_bytes(4, "little") + imag.write()
+
+
 def main(pycgfx_dir, glb_path, config_path, out_path):
     cfg = json.load(open(config_path))
     sys.path.insert(0, pycgfx_dir)
@@ -84,8 +117,7 @@ def main(pycgfx_dir, glb_path, config_path, out_path):
 
     # Each Transform track has ten slots (scale xyz, rotation xyzw, translation xyz).
     # pycgfx never sets the flag saying the unused rotation-W slot does not exist
-    # (bit 22), so a reader that honours the flags follows a null curve pointer
-    # there. Retail-style writers (SPICA models them) set it: do the same.
+    # (bit 22); the HOME Menu's own animations always do.
     from cgfx.canm import TransformFlag
     _refresh = CANMBoneTransform.refresh_struct
 
@@ -233,15 +265,8 @@ def main(pycgfx_dir, glb_path, config_path, out_path):
         if f:
             errors.append("lookup in %s would not find: %s" % (label, ", ".join(f)))
 
-    data = bytearray(pycgfx.write(cgfx))
-    # IMAG block size: pycgfx leaves out the block's 8-byte header; retail
-    # banners (and bannertool's static one) count it, like the DATA block does.
-    imag_at = 0x14 + int.from_bytes(data[0x18:0x1C], "little")
-    if data[imag_at:imag_at + 4] == b"IMAG":
-        size = int.from_bytes(data[imag_at + 4:imag_at + 8], "little")
-        if imag_at + size + 8 == len(data):
-            data[imag_at + 4:imag_at + 8] = (size + 8).to_bytes(4, "little")
-    data = bytes(data)
+    data = write_aligned(cgfx)
+    assert len(data) == cgfx.header.file_size
     if len(data) > LIMIT:
         errors.append("CGFX is %d bytes, limit %d" % (len(data), LIMIT))
     if errors:
