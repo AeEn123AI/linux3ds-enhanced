@@ -6,16 +6,23 @@ patched by `scripts/fetch-sources.sh` (each under its own licence):
 
 ## HOME Menu banner (launcher/assets/banner.cgfx, launcher/banner/)
 
-- **Tux 3D model**: "Tux" by durmieu, made for the game Xdriller.
-  Source: <https://opengameart.org/content/tux> (file `xd_tux_0.blend`,
-  2010). Licence: dual GPL 3.0 / Creative Commons Attribution 3.0; used here
-  under **CC-BY 3.0** (<https://creativecommons.org/licenses/by/3.0/>).
-  Changes: converted from `.blend` to glTF (`launcher/banner/tux-durmieu.glb`),
-  centred and scaled, texture resized to 256x256 with its blacks lifted to
-  dark blue-grey, animated (turning and bobbing), converted to CGFX.
-- **Tux design**: Tux was drawn by Larry Ewing (lewing@isc.tamu.edu) with
-  The GIMP. "Permission to use and/or modify this image is granted provided
-  you acknowledge me lewing@isc.tamu.edu and The GIMP if someone asks."
+- **Tux**: originally drawn by Larry Ewing (lewing@isc.tamu.edu) with The
+  GIMP, re-illustrated in vector by Garrett LeSage using Inkscape, refined and
+  cleaned up by IFo Hancroft. Source: <https://github.com/garrett/Tux>
+  (`tux.svg`, commit `ecd40de64250ea2b24c849e901c3297ad01e54f6`, kept as
+  `launcher/banner/source/tux.svg`). Licence: public domain,
+  **CC0 1.0** (<https://creativecommons.org/publicdomain/zero/1.0/>), "but, if
+  anyone asks: Tux was originally made by Larry Ewing in the Gimp,
+  re-illustrated in vector by Garrett LeSage, using Inkscape and refined and
+  cleaned up by IFo Hancroft." The Linux kernel's
+  `Documentation/images/COPYING-logo` asks the same: the SVG is "freely
+  usable as long as you acknowledge Larry, Garrett and IFo". Larry Ewing's own
+  terms: "Permission to use and/or modify this image is granted provided you
+  acknowledge me lewing@isc.tamu.edu and The GIMP if someone asks."
+  Changes: split into its colour regions and inflated into a 3D model
+  (`launcher/banner/tux-svg.glb`, by `launcher/banner/source/tux_svg_model.py`),
+  rendered as its texture with the blacks lifted to dark grey, animated
+  (swaying and bobbing), converted to CGFX.
 - **pycgfx** (<https://github.com/skyfloogle/pycgfx>, MIT, by skyfloogle):
   converts the glTF scene to CGFX. Fetched at a pinned commit by
   `launcher/banner/build.sh`; not stored in this repository.

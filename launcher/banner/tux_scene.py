@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""The linux3ds-enhanced HOME Menu banner scene: Tux, spinning.
+"""The linux3ds-enhanced HOME Menu banner scene: Tux, swaying.
 
-Reads the Tux model (tux-durmieu.glb), centres it on its vertical axis,
-scales it to fill the top screen's height under the HOME Menu's fixed
-banner camera, and writes banner.glb with one rigid node animation: a full
-turn about Y every SPIN seconds plus a gentle bob, looping seamlessly.
-Also writes banner-config.json for build_cgfx.py: the Euler rotation keys
-(pycgfx would turn the glTF quaternions into Euler angles that jump at
-+-90 degrees), lighting, and the budget checks.
+Reads the 3D Tux made from the official Tux SVG (tux-svg.glb, see
+source/tux_svg_model.py; already in banner units, 16.5 tall and centred),
+lifts it to the middle of the top screen, and writes banner.glb with one
+rigid node animation: a smooth sway about the vertical axis plus a gentle
+bob, looping seamlessly. Also writes banner-config.json for build_cgfx.py:
+the Euler rotation keys (pycgfx would turn the glTF quaternions into Euler
+angles that jump at +-90 degrees), lighting, and the budget checks.
 
-Usage: tux_scene.py tux-durmieu.glb out-dir
+The HOME Menu turns every banner model about the vertical axis by itself:
+clockwise seen from above, one turn in exactly 600 frames (10 s), starting
+from facing the viewer at the moment the title is selected, which is also
+when the banner's own animation starts (measured in Azahar running the real
+HOME Menu: a model turning the other way at exactly that rate stayed facing
+the viewer for over a minute). So the animation turns Tux the other way at
+that rate, and the sway on top of it is what is seen.
+
+Usage: tux_scene.py tux-svg.glb out-dir
 """
-import io
 import json
 import math
 import os
@@ -21,63 +28,55 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ban
 from gltfw import Gltf, Mesh, quat_from_euler  # noqa: E402
 from gltfr import Glb  # noqa: E402
 
-# The HOME Menu itself turns every banner about the vertical axis, clockwise seen
-# from above, about once in 8 s. Turn the same way (the other way they cancel out):
-# together Tux goes round in about 5 s.
-SPIN = 12.0         # seconds per turn of our own (one loop)
-BOB = 0.35          # units up and down, four times per loop
-HEIGHT = 16.5       # units tall (the top screen shows y -11..13 at z = 0; the status bar starts at y 11)
+HOME_TURN = 10.0    # seconds per turn of the HOME Menu's own rotation (600 frames)
+LOOP = 20.0         # seconds per loop: two HOME Menu turns, three sways
+SWAYS = 3           # sways (there and back) per loop: one every 6.7 s
+SWAY = 35.0         # degrees either side of facing the viewer
+BOB = 0.25          # units: lowest while passing the middle, highest at either end, like a pendulum
 CENTRE_Y = 1.0      # the screen's middle at z = 0 is y = 1
-TEX = 256           # texture size (pycgfx / HOME Menu limit)
-STEP = 0.25         # key spacing in seconds for the bob
-LIFT = (40, 42, 52)  # what black becomes in the texture
+STEP = 0.125        # key spacing in seconds (keys are interpolated linearly)
+
+
+def sway(t):
+    """Yaw in radians at time t: undo the HOME Menu's turn, then sway (a sine, easing in and out at both ends)."""
+    return 2 * math.pi * t / HOME_TURN + math.radians(SWAY) * math.sin(2 * math.pi * SWAYS * t / LOOP)
+
+
+def bob(t):
+    return CENTRE_Y - BOB * math.cos(4 * math.pi * SWAYS * t / LOOP)
 
 
 def main(src, outdir):
-    from PIL import Image
     g_in = Glb(src)
-    pos, nrm, uv, idx = g_in.primitive("tux")
-    xs, ys, zs = zip(*pos)
-    cx, cz = (min(xs) + max(xs)) / 2, (min(zs) + max(zs)) / 2
-    scale = HEIGHT / (max(ys) - min(ys))
-    cy = (min(ys) + max(ys)) / 2
+    pos, nrm, uv, idx = g_in.primitive("Tux")
     mesh = Mesh()
     for p, n, t in zip(pos, nrm, uv):
-        mesh.vertex(((p[0] - cx) * scale, (p[1] - cy) * scale, (p[2] - cz) * scale), n, t)
+        mesh.vertex(p, n, t)
     mesh.idx = list(idx)
 
-    im = Image.open(io.BytesIO(g_in.image(0))).convert("RGBA").resize((TEX, TEX), Image.LANCZOS)
-    # Pure black takes no lighting, so the body would read as a flat cut-out:
-    # lift the darkest tones a little (black -> dark blue-grey) to let the shape show.
-    r, g, b, a = im.split()
-    lift = lambda base: (lambda v: int(base + v * (255 - base) / 255))
-    im = Image.merge("RGBA", (r.point(lift(LIFT[0])), g.point(lift(LIFT[1])), b.point(lift(LIFT[2])), a))
-    buf = io.BytesIO()
-    im.save(buf, "PNG")
-
     g = Gltf()
-    g.doc["asset"]["copyright"] = "Tux 3D model by durmieu (OpenGameArt, CC-BY 3.0); Tux design by Larry Ewing"
-    mat = g.material("Tux", texture=g.texture(buf.getvalue(), "tux_texture"))
+    g.doc["asset"]["copyright"] = g_in.doc["asset"].get("copyright", "")
+    mat = g.material("Tux", texture=g.texture(g_in.image(0), "tux_texture"))
     tux = g.node("Tux", g.mesh("Tux", mesh, mat), translation=(0, CENTRE_Y, 0))
-    n = int(round(SPIN / STEP))
-    times = [k * STEP for k in range(n + 1)]
-    bob = [(t, (0.0, CENTRE_Y + BOB * math.sin(8 * math.pi * t / SPIN), 0.0)) for t in times]
-    turn = [(t, quat_from_euler(0, -2 * math.pi * t / SPIN, 0)) for t in times]
-    g.animate(tux, translation=bob, rotation=turn)
+    n = int(round(LOOP / STEP))
+    times = [LOOP * k / n for k in range(n + 1)]
+    if abs(LOOP / HOME_TURN - round(LOOP / HOME_TURN)) > 1e-9:
+        sys.exit("LOOP must be a whole number of HOME Menu turns")
+    lift = [(t, (0.0, bob(t), 0.0)) for t in times]
+    turn = [(t, quat_from_euler(0, sway(t), 0)) for t in times]
+    g.animate(tux, translation=lift, rotation=turn)
     os.makedirs(outdir, exist_ok=True)
     open(os.path.join(outdir, "banner.glb"), "wb").write(g.glb())
     cfg = {
-        "euler_rotation": {"Tux": [[0.0, 0.0, 0.0, 0.0], [SPIN, 0.0, -2 * math.pi, 0.0]]},
-        "ambient": {"default": 0.45},
+        "euler_rotation": {"Tux": [[t, 0.0, sway(t), 0.0] for t in times]},
+        "ambient": {"default": 0.5},
         "light_dir": [0.4, -0.45, -0.8],
         "budget": {"triangles": 1000, "materials": 1, "animated_nodes": 1},
     }
     json.dump(cfg, open(os.path.join(outdir, "banner-config.json"), "w"), indent=1)
-    xs2 = [v[0] for v in mesh.pos]
-    zs2 = [v[2] for v in mesh.pos]
-    r = max(math.hypot(x, z) for x, z in zip(xs2, zs2))
-    print("Tux: %d triangles, %.1f units tall, turning radius %.1f (screen half-width at z=0 is 20)"
-          % (mesh.triangles, HEIGHT, r))
+    r = max(math.hypot(p[0], p[2]) for p in mesh.pos)
+    print("Tux: %d triangles, sway +-%g degrees every %.2f s, turning radius %.1f (screen half-width at z=0 is 20)"
+          % (mesh.triangles, SWAY, LOOP / SWAYS, r))
 
 
 if __name__ == "__main__":

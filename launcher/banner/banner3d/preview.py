@@ -12,12 +12,16 @@ perspective-correct texturing, matte lighting
 (texture x (ambient + diffuse x max(0, n.l))), and alpha cut-out.
 
 It is an approximation of the 3DS GPU, meant to show the geometry,
-textures, framing and motion the file really contains.
+textures, framing and motion the file really contains. The animation is
+shown the way the HOME Menu plays it: the HOME Menu also turns the whole
+model about the vertical axis, clockwise seen from above, once every 600
+frames, starting together with the animation when the title is selected
+(measured in Azahar running the real HOME Menu), and so does the preview.
 
 Usage: preview.py FILE.cgfx|FILE.bnr OUTDIR [--frames N] [--tag NAME]
 Writes OUTDIR/NAME.gif (one loop), NAME-frames.png (contact sheet),
-NAME-turn.png (the model turned about y, as the HOME Menu's banner
-transitions may show it) and NAME-texture.png (decoded texture).
+NAME-turn.png (the model alone turned 0, 50 and 100 degrees about y: its
+sides) and NAME-texture.png (decoded texture).
 """
 import math
 import os
@@ -33,6 +37,11 @@ W, H, SS = 400, 240, 2
 CAM = np.array([0.0, 1.0, 44.786])
 FOVY = math.radians(30)
 NEAR = 26.5
+HOME_TURN_FRAMES = 600     # the HOME Menu's own turn of every banner model
+
+
+def home_turn(frame):
+    return -2 * math.pi * frame / HOME_TURN_FRAMES
 
 
 def morton(x, y):
@@ -259,13 +268,13 @@ def main(argv):
     os.makedirs(outdir, exist_ok=True)
     sc = Scene(src)
     bg = home_background()
-    frames = [sc.render(sc.frames * k / nframes, background=bg) for k in range(nframes)]
+    frames = [sc.render(f, turn=home_turn(f), background=bg) for f in (sc.frames * k / nframes for k in range(nframes))]
     ms = int(round(1000 * sc.frames / 60 / nframes))
     frames[0].save(os.path.join(outdir, tag + ".gif"), save_all=True, append_images=frames[1:],
                    duration=ms, loop=0, optimize=False)
     sheet = Image.new("RGB", (W * 3, H * 2))
-    for k in range(6):
-        sheet.paste(frames[k * nframes // 6], ((k % 3) * W, (k // 3) * H))
+    for k in range(6):   # sevenths, so the six don't all catch the same phase of a motion repeating 2, 3 or 6 times a loop
+        sheet.paste(frames[k * nframes // 7], ((k % 3) * W, (k // 3) * H))
     sheet.save(os.path.join(outdir, tag + "-frames.png"))
     turn = Image.new("RGB", (W * 3, H))
     for k, ang in enumerate((0, 50, 100)):

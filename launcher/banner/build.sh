@@ -1,6 +1,6 @@
 #!/bin/sh
-# Regenerate launcher/assets/banner.cgfx, the 3D HOME Menu banner (spinning Tux),
-# from tux-durmieu.glb. See README.md in this directory.
+# Regenerate launcher/assets/banner.cgfx, the 3D HOME Menu banner (swaying Tux),
+# from tux-svg.glb. See README.md in this directory.
 #
 #   launcher/banner/build.sh             rebuild and update launcher/assets/banner.cgfx
 #   launcher/banner/build.sh --check     rebuild in a temp dir; fail if it differs from the committed file
@@ -26,11 +26,11 @@ for a in "$@"; do
 done
 
 steps() {
-	python3 "$HERE/tux_scene.py" "$HERE/tux-durmieu.glb" "$W/out"
+	python3 "$HERE/tux_scene.py" "$HERE/tux-svg.glb" "$W/out"
 	python3 "$HERE/banner3d/build_cgfx.py" "$W/pycgfx" "$W/out/banner.glb" "$W/out/banner-config.json" "$W/out/banner.cgfx"
 	python3 "$HERE/banner3d/cgfx_check.py" "$W/out/banner.cgfx" --quiet
 	if [ "$PREVIEW" = 1 ]; then
-		python3 "$HERE/banner3d/preview.py" "$W/out/banner.cgfx" "$W/out" --frames 36 --tag preview
+		python3 "$HERE/banner3d/preview.py" "$W/out/banner.cgfx" "$W/out" --frames 60 --tag preview
 	fi
 }
 

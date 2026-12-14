@@ -17,7 +17,7 @@ APP_BANNER_IMG := $(TOPDIR)/assets/banner.png
 APP_BANNER_CGFX := $(TOPDIR)/assets/banner.cgfx
 APP_BANNER_WAV := $(TOPDIR)/assets/audio.wav
 
-# HOME Menu banner: BANNER=3d (default) is the spinning 3D Tux model,
+# HOME Menu banner: BANNER=3d (default) is the swaying 3D Tux model,
 # assets/banner.cgfx (made by banner/build.sh, see banner/README.md);
 # BANNER=static is the old flat picture, assets/banner.png.
 BANNER ?= 3d
