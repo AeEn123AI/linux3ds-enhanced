@@ -44,12 +44,12 @@ include $(DEVKITARM)/3ds_rules
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -g -O2 -Wall -Wextra -std=gnu11 -mword-relocations \
 	-ffunction-sections -fdata-sections $(ARCH)
-CFLAGS += $(INCLUDE) -D__3DS__
+CFLAGS += $(INCLUDE) -D__3DS__ -DCURL_STATICLIB
 ASFLAGS := -g $(ARCH)
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,--gc-sections \
 	-Wl,-Map,$(notdir $*.map)
-LIBS := -lctru -lm
-LIBDIRS := $(CTRULIB)
+LIBS := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz -lctru -lm
+LIBDIRS := $(PORTLIBS) $(CTRULIB)
 
 ifneq ($(BUILD),$(notdir $(CURDIR)))
 

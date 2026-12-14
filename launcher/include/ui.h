@@ -2,6 +2,7 @@
 #ifndef L3DS_UI_H
 #define L3DS_UI_H
 
+#include "distro.h"
 #include "luma_launch.h"
 #include "nwm_fw.h"
 #include "settings.h"
@@ -117,6 +118,9 @@ typedef struct {
 	L3dsLumaStatus luma;
 	L3dsLastBootInfo last_boot;
 	L3dsSshInfo ssh;
+	L3dsAlpineStatus alpine;
+	uint64_t sd_free_bytes;
+	uint64_t sd_total_bytes;
 
 	char base_bootargs[384];
 	char toast[128];
@@ -145,9 +149,15 @@ void l3ds_ui_run(L3dsAppState *app);
 /* Run first-run or manual full auto-setup with live progress rendering. */
 void l3ds_ui_run_auto_setup(L3dsAppState *app, bool force_files, bool force_nwm);
 
+/* Open the interactive Distro Picker (Minimal offline vs Alpine armhf HTTPS). */
+void l3ds_ui_pick_distro(L3dsAppState *app, bool first_run);
+
 /* Expose pure rendering entrypoints (also useful for diagnostics). */
 void l3ds_ui_render_main(const L3dsAppState *app, L3dsMenuTab tab,
 			 int selected, int scroll,
 			 L3dsSurface *top, L3dsSurface *bot);
+void l3ds_ui_render_distro_picker(const L3dsAppState *app, int selected,
+				  bool first_run,
+				  L3dsSurface *top, L3dsSurface *bot);
 
 #endif

@@ -23,6 +23,7 @@ void l3ds_settings_defaults(L3dsSettings *s)
 	s->scan_only = false;
 	s->apply_static_ip = true;
 	s->apply_proxy = true;
+	s->distro = L3DS_DISTRO_MINIMAL;
 	s->boot_mode = L3DS_BOOT_AUTO_WIFI;
 	s->shell_wifi = true;
 	s->log_level = 6;
@@ -103,6 +104,23 @@ static void parse_kv_file(const char *path, bool is_config_txt, L3dsSettings *s)
 			s->apply_static_ip = (atoi(v) != 0);
 		} else if (strcasecmp(k, "apply_proxy") == 0) {
 			s->apply_proxy = (atoi(v) != 0);
+		} else if (strcasecmp(k, "distro") == 0) {
+			if (!is_config_txt) {
+				s->distro = l3ds_distro_parse(v);
+			} else if (strcasecmp(v, "alpine") == 0 && !l3ds_distro_is_alpine(s->distro)) {
+				s->distro = L3DS_DISTRO_ALPINE_CONSOLE;
+			} else if (strcasecmp(v, "minimal") == 0) {
+				s->distro = L3DS_DISTRO_MINIMAL;
+			}
+		} else if (is_config_txt && strcasecmp(k, "ALPINE_PROFILE") == 0) {
+			if (l3ds_distro_is_alpine(s->distro)) {
+				if (strcasecmp(v, "icewm") == 0)
+					s->distro = L3DS_DISTRO_ALPINE_ICEWM;
+				else if (strcasecmp(v, "xfce") == 0)
+					s->distro = L3DS_DISTRO_ALPINE_XFCE;
+				else
+					s->distro = L3DS_DISTRO_ALPINE_CONSOLE;
+			}
 		} else if (strcasecmp(k, "boot_mode") == 0) {
 			s->boot_mode = (strcasecmp(v, "shell") == 0 || atoi(v) == 1)
 					       ? L3DS_BOOT_SHELL_ONLY
@@ -188,6 +206,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		"apply_proxy=%d\n"
 		"\n"
 		"[boot]\n"
+		"distro=%s\n"
 		"boot_mode=%s\n"
 		"shell_wifi=%d\n"
 		"log_level=%d\n"
@@ -213,6 +232,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		s->scan_only ? 1 : 0,
 		s->apply_static_ip ? 1 : 0,
 		s->apply_proxy ? 1 : 0,
+		l3ds_distro_info(s->distro)->ini_key,
 		s->boot_mode == L3DS_BOOT_SHELL_ONLY ? "shell" : "wifi-test",
 		s->shell_wifi ? 1 : 0,
 		s->log_level,
@@ -248,11 +268,17 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 	}
 	safe_pw[pi] = '\0';
 
-	char buf[1536];
+	char buf[2048];
+	const L3dsDistroInfo *di = l3ds_distro_info(s->distro);
 	int n = snprintf(
 		buf, sizeof(buf),
 		"# linux3ds-enhanced settings (managed by the linux3ds-enhanced launcher, editable on PC).\n"
 		"# One KEY=VALUE per line. Do not share if ROOT_PASSWORD is set.\n"
+		"\n"
+		"# Root filesystem distro: minimal (built-in initramfs, offline) or alpine (ext4 image)\n"
+		"DISTRO=%s\n"
+		"ALPINE_PROFILE=%s\n"
+		"ALPINE_IMG=%s\n"
 		"\n"
 		"# Run the WiFi test automatically at boot (1) or boot straight to shell (0)\n"
 		"AUTO_TEST=%d\n"
@@ -290,6 +316,9 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"\n"
 		"# Optional password for ssh root@<ip> (do not use '#')\n"
 		"ROOT_PASSWORD=%s\n",
+		di->config_distro,
+		di->alpine_profile[0] ? di->alpine_profile : "console",
+		L3DS_ALPINE_IMG_REL,
 		s->boot_mode == L3DS_BOOT_AUTO_WIFI ? 1 : 0,
 		s->shell_wifi ? 1 : 0,
 		s->wifi_debug,

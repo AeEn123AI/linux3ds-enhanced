@@ -147,6 +147,8 @@ AccessControlInfo:
     - hid:USER
     - pm:app
     - ptm:u
+    - soc:U
+    - ssl:C
 
 SystemControlInfo:
   SaveDataSize            : 0KB
@@ -158,3 +160,5 @@ SystemControlInfo:
     gsp: 0x0004013000001c02
     hid: 0x0004013000001d02
     ptm: 0x0004013000002202
+    soc: 0x0004013000002e02
+    ssl: 0x0004013000002f02

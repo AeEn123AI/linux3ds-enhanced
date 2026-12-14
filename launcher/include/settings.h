@@ -2,6 +2,7 @@
 #ifndef L3DS_SETTINGS_H
 #define L3DS_SETTINGS_H
 
+#include "distro.h"
 #include "wifi_cfg.h"
 
 #include <stdbool.h>
@@ -47,6 +48,7 @@ typedef struct {
 	bool apply_proxy;
 
 	/* Boot & Kernel */
+	L3dsDistroId distro;       /* Minimal (offline) or Alpine Linux (ext4) */
 	L3dsBootMode boot_mode;
 	bool shell_wifi;           /* SHELL_WIFI=1: quiet bg WiFi in shell mode */
 	int log_level;             /* 0..7, default 6 */

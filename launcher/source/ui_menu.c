@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ui.h"
 #include "crypto_util.h"
+#include "distro.h"
 #include "dtb_patch.h"
+#include "net_dl.h"
 #include "sd_install.h"
 
 #include <ctype.h>
@@ -74,9 +76,9 @@ static int tab_item_count(L3dsMenuTab tab)
 {
 	switch (tab) {
 	case L3DS_TAB_WIFI:  return 7;
-	case L3DS_TAB_BOOT:  return 10;
+	case L3DS_TAB_BOOT:  return 11;
 	case L3DS_TAB_SSH:   return 6;
-	case L3DS_TAB_TOOLS: return 7;
+	case L3DS_TAB_TOOLS: return 8;
 	default:             return 0;
 	}
 }
@@ -127,12 +129,24 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 			break;
 		}
 	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
+		snprintf(label, lcap, "Linux Distro");
+		if (s->distro == L3DS_DISTRO_ALPINE_CONSOLE)
+			snprintf(val, vcap, "Alpine Console >");
+		else if (s->distro == L3DS_DISTRO_ALPINE_ICEWM)
+			snprintf(val, vcap, "Alpine IceWM >");
+		else if (s->distro == L3DS_DISTRO_ALPINE_XFCE)
+			snprintf(val, vcap, "Alpine XFCE >");
+		else
+			snprintf(val, vcap, "Minimal (offl) >");
+		*val_col = l3ds_distro_is_alpine(s->distro) ? COL_SKY : COL_EMERALD_LT;
+		*is_action = true;
+	} else if (tab == L3DS_TAB_BOOT && idx == 1) {
 		snprintf(label, lcap, "Start Screen");
 		snprintf(val, vcap, "%s", l3ds_ui_label(s->ui_mode));
 		*val_col = s->ui_mode == L3DS_UI_CONSOLE ? COL_EMERALD_LT
 			 : l3ds_ui_is_desktop(s->ui_mode) ? COL_AMBER : COL_SKY;
 	} else if (tab == L3DS_TAB_BOOT) {
-		switch (idx - 1) {
+		switch (idx - 2) {
 		case 0:
 			snprintf(label, lcap, "Boot Mode");
 			snprintf(val, vcap, "%s",
@@ -218,40 +232,57 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 	} else if (tab == L3DS_TAB_TOOLS) {
 		switch (idx) {
 		case 0:
+			snprintf(label, lcap, "Distro Picker");
+			if (app->alpine.img_installed) {
+				snprintf(val, vcap, "Alpine Ready >");
+				*val_col = COL_EMERALD_LT;
+			} else if (app->alpine.stage_ready) {
+				snprintf(val, vcap, "Staged >");
+				*val_col = COL_SKY;
+			} else if (app->alpine.stage_partial) {
+				snprintf(val, vcap, "Resume >");
+				*val_col = COL_AMBER;
+			} else {
+				snprintf(val, vcap, "Pick / DL >");
+				*val_col = COL_SKY;
+			}
+			*is_action = true;
+			break;
+		case 1:
 			snprintf(label, lcap, "View Last Boot Log");
 			snprintf(val, vcap, "%s", app->last_boot.found ? app->last_boot.dir_name : "none");
 			*val_col = app->last_boot.found ? COL_SKY : COL_TEXT_MUTED;
 			*is_action = true;
 			break;
-		case 1:
+		case 2:
 			snprintf(label, lcap, "Re-run Auto Setup");
 			snprintf(val, vcap, "Run >");
 			*val_col = COL_EMERALD_LT; *is_action = true;
 			break;
-		case 2:
+		case 3:
 			snprintf(label, lcap, "Dump NWM Firmware");
 			snprintf(val, vcap, "%s", app->nwm.valid ? "OK (Re-dump)" : "Dump >");
 			*val_col = app->nwm.valid ? COL_EMERALD_LT : COL_AMBER;
 			*is_action = true;
 			break;
-		case 3:
+		case 4:
 			snprintf(label, lcap, "Restore agb.firm");
 			snprintf(val, vcap, "%s",
 				 (app->agb_has_backup || app->agb_is_ours) ? "Pending" : "Clean");
 			*val_col = (app->agb_has_backup || app->agb_is_ours) ? COL_AMBER : COL_TEXT_MUTED;
 			*is_action = true;
 			break;
-		case 4:
+		case 5:
 			snprintf(label, lcap, "Save Settings Now");
 			snprintf(val, vcap, "Save >");
 			*val_col = COL_SKY; *is_action = true;
 			break;
-		case 5:
+		case 6:
 			snprintf(label, lcap, "Reset to Defaults");
 			snprintf(val, vcap, "Reset >");
 			*val_col = COL_AMBER; *is_action = true;
 			break;
-		case 6:
+		case 7:
 			snprintf(label, lcap, "Uninstall from SD");
 			snprintf(val, vcap, "Remove >");
 			*val_col = COL_RED; *is_action = true;
@@ -410,17 +441,19 @@ static void draw_top_wifi_panel(const L3dsAppState *app, L3dsSurface *top)
 static void draw_top_boot_panel(const L3dsAppState *app, L3dsSurface *top)
 {
 	const L3dsSettings *s = &app->settings;
+	const L3dsDistroInfo *di = l3ds_distro_info(s->distro);
 	ui_fill_round_rect(top, 10, 60, 380, 152, 6, COL_CARD, COL_BORDER);
-	ui_draw_text(top, 22, 69, L3DS_FONT_MD, COL_TEXT, "Kernel & Display Configuration");
+	ui_draw_text(top, 22, 69, L3DS_FONT_MD, COL_TEXT, "Distro, Kernel & Display");
 	ui_draw_hline(top, 20, 86, 360, COL_BORDER);
 
 	char line[96];
-	snprintf(line, sizeof(line), "Mode: %-16s  Log: %d   WiFi dbg: %d",
+	snprintf(line, sizeof(line), "Distro: %-22s  Mode: %s",
+		 di->name,
 		 s->boot_mode == L3DS_BOOT_AUTO_WIFI
-			 ? "Auto WiFi test"
-			 : (s->shell_wifi ? "Shell (bg WiFi)" : "Shell (no WiFi)"),
-		 s->log_level, s->wifi_debug);
-	ui_draw_text(top, 22, 94, L3DS_FONT_SM, COL_TEXT_SUB, line);
+			 ? "WiFi test"
+			 : (s->shell_wifi ? "Shell+WiFi" : "Shell"));
+	ui_draw_text_clip(top, 22, 94, 356, L3DS_FONT_SM,
+			  l3ds_distro_is_alpine(s->distro) ? COL_SKY : COL_EMERALD_LT, line);
 
 	snprintf(line, sizeof(line), "Start: %-9s Font: %-12.12s Bottom: %s",
 		 s->ui_mode == L3DS_UI_BROWSER ? "Browser"
@@ -430,7 +463,8 @@ static void draw_top_boot_panel(const L3dsAppState *app, L3dsSurface *top)
 		 l3ds_bottom_label(s->bottom_mode));
 	ui_draw_text(top, 22, 109, L3DS_FONT_SM, COL_TEXT_SUB, line);
 
-	snprintf(line, sizeof(line), "Brightness: %-12s  Scan redaction: %s",
+	snprintf(line, sizeof(line), "Log: %d  WiFiDbg: %d  Bright: %-7s  Redact: %s",
+		 s->log_level, s->wifi_debug,
 		 s->brightness ? (char[]){'L','v','l',' ',(char)('0'+s->brightness),0} : "Horizon",
 		 s->redact_scan ? "ON" : "OFF");
 	ui_draw_text(top, 22, 124, L3DS_FONT_SM, COL_TEXT_SUB, line);
@@ -701,6 +735,182 @@ void l3ds_ui_render_main(const L3dsAppState *app, L3dsMenuTab tab,
 	ui_draw_text(bot, 10, 224, L3DS_FONT_SM, COL_TEXT_MUTED, bh);
 }
 
+static void fmt_bytes_mb(uint64_t bytes, char *out, size_t cap)
+{
+	if (bytes >= 1024ULL * 1024ULL * 1024ULL) {
+		unsigned tenths = (unsigned)((bytes * 10ULL) / (1024ULL * 1024ULL * 1024ULL));
+		snprintf(out, cap, "%u.%u GB", tenths / 10u, tenths % 10u);
+	} else {
+		unsigned mb = (unsigned)(bytes / (1024ULL * 1024ULL));
+		snprintf(out, cap, "%u MB", mb);
+	}
+}
+
+void l3ds_ui_render_distro_picker(const L3dsAppState *app, int selected,
+				  bool first_run,
+				  L3dsSurface *top, L3dsSurface *bot)
+{
+	if (selected < 0 || selected >= L3DS_DISTRO_COUNT)
+		selected = 0;
+	const L3dsDistroInfo *di = l3ds_distro_info((L3dsDistroId)selected);
+	bool alpine_sel = l3ds_distro_is_alpine(di->id);
+
+	/* ---- TOP SCREEN: Detailed requirements card ---- */
+	ui_fill_gradient_v(top, COL_BG_TOP, COL_BG_BOT);
+	draw_top_header(app, top);
+
+	ui_fill_round_rect(top, 10, 38, 380, 174, 6, COL_CARD,
+			   alpine_sel ? COL_SKY : COL_EMERALD);
+	ui_draw_text_clip(top, 22, 46, 260, L3DS_FONT_LG,
+			  alpine_sel ? COL_SKY : COL_EMERALD_LT, di->name);
+
+	const char *badge = alpine_sel ? "HTTPS + ext4" : "Offline Default";
+	int bw = ui_text_width(L3DS_FONT_SM, badge) + 10;
+	ui_draw_badge(top, 380 - bw, 48, badge,
+		      alpine_sel ? COL_SKY_BG : COL_EMERALD_BG,
+		      alpine_sel ? COL_SKY : COL_EMERALD_LT,
+		      alpine_sel ? COL_SKY : COL_EMERALD);
+
+	ui_draw_text_clip(top, 22, 66, 356, L3DS_FONT_SM, COL_TEXT_SUB, di->tagline);
+	ui_draw_hline(top, 20, 81, 360, COL_BORDER);
+
+	char line[128], free_str[24];
+	fmt_bytes_mb(app->sd_free_bytes, free_str, sizeof(free_str));
+
+	snprintf(line, sizeof(line), "Download size : %s", di->dl_req_label);
+	ui_draw_text_clip(top, 22, 88, 356, L3DS_FONT_SM, COL_TEXT, line);
+
+	uint64_t need_b = 0;
+	bool space_ok = !alpine_sel ||
+		l3ds_distro_calc_space(app->sd_free_bytes, di->img_mb,
+				       (uint64_t)di->est_dl_mb * 1024ULL * 1024ULL,
+				       app->alpine.img_installed ? app->alpine.img_bytes : 0ULL,
+				       &need_b);
+	snprintf(line, sizeof(line), "SD space      : %s  (SD free: %s)",
+		 di->sd_req_label, app->sd_free_bytes ? free_str : "?");
+	ui_draw_text_clip(top, 22, 104, 356, L3DS_FONT_SM,
+			  (app->sd_free_bytes && !space_ok) ? COL_RED : COL_TEXT_SUB, line);
+
+	snprintf(line, sizeof(line), "RAM required  : %s", di->ram_req);
+	ui_draw_text_clip(top, 22, 120, 356, L3DS_FONT_SM, COL_TEXT_SUB, line);
+
+	bool hw_warn = di->n3ds_only_desktop && !app->is_new3ds;
+	snprintf(line, sizeof(line), "3DS support   : %s%s",
+		 di->hw_support, hw_warn ? "  [O3DS!]" : "");
+	ui_draw_text_clip(top, 22, 136, 356, L3DS_FONT_SM,
+			  hw_warn ? COL_AMBER : COL_EMERALD_LT, line);
+
+	ui_draw_hline(top, 20, 154, 360, COL_BORDER);
+	if (alpine_sel) {
+		ui_draw_text_clip(top, 22, 161, 356, L3DS_FONT_SM, COL_EMERALD_LT,
+				  "Verify: TLS (bundled CA) + SHA-256 + Alpine RSA sigs");
+		const char *st_txt = "Status: Not downloaded yet (loop-mounted ext4, no repartition)";
+		L3dsColor st_col = COL_TEXT_MUTED;
+		if (app->alpine.stage_ready) {
+			st_txt = "Status: Staged on SD (builds ext4 image on next Linux boot)";
+			st_col = COL_SKY;
+		} else if (app->alpine.img_installed) {
+			st_txt = "Status: /linux/alpine/rootfs.img installed on SD";
+			st_col = COL_EMERALD_LT;
+		} else if (app->alpine.stage_partial) {
+			st_txt = "Status: Partial download found (A resumes, X clean retry)";
+			st_col = COL_AMBER;
+		}
+		ui_draw_text_clip(top, 22, 177, 356, L3DS_FONT_SM, st_col, st_txt);
+		ui_draw_text_clip(top, 22, 193, 356, L3DS_FONT_SM, COL_TEXT_MUTED,
+				  "Includes 3DS apk repo: ctr-osk, ctr-mouse, xbridge, WiFi, kmods");
+	} else {
+		ui_draw_text_clip(top, 22, 161, 356, L3DS_FONT_SM, COL_EMERALD_LT,
+				  "Works completely offline (bundled inside this CIA).");
+		ui_draw_text_clip(top, 22, 177, 356, L3DS_FONT_SM, COL_TEXT_SUB,
+				  "Fast boot from initramfs + read-only squashfs desktop.");
+		ui_draw_text_clip(top, 22, 193, 356, L3DS_FONT_SM, COL_TEXT_MUTED,
+				  "You can download Alpine later anytime from Boot/Tools.");
+	}
+
+	ui_fill_rect(top, 0, 219, top->w, 21, COL_HEADER);
+	ui_draw_hline(top, 0, 218, top->w, COL_BORDER);
+	ui_draw_text_clip(top, 12, 224, 376, L3DS_FONT_SM, COL_TEXT_MUTED,
+			  first_run
+				  ? "First-Run Distro Picker  |  [A] Choose  [B] Keep Minimal (Offline)"
+				  : "Distro Picker  |  [A] Select/Download  [X] Retry/Remove  [B] Back");
+
+	/* ---- BOTTOM SCREEN: Option cards + action buttons ---- */
+	ui_fill_gradient_v(bot, COL_BG_TOP, COL_BG_BOT);
+	ui_draw_text(bot, 12, 8, L3DS_FONT_MD, COL_TEXT,
+		     first_run ? "Choose Linux Distro (First Run)" : "Choose Linux Distro");
+
+	for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
+		const L3dsDistroInfo *opt = l3ds_distro_info((L3dsDistroId)i);
+		int ry = 28 + i * 36;
+		bool sel = (i == selected);
+		bool active = ((int)app->settings.distro == i);
+
+		ui_fill_round_rect(bot, 10, ry, 300, 32, 5,
+				   sel ? COL_ROW_SEL : COL_CARD,
+				   sel ? COL_ROW_SEL_BDR : COL_BORDER);
+		if (sel)
+			ui_fill_rect(bot, 11, ry + 5, 3, 22, COL_SKY);
+
+		ui_draw_text_clip(bot, 20, ry + 4, 182, L3DS_FONT_MD,
+				  sel ? COL_TEXT : COL_TEXT_SUB, opt->name);
+		ui_draw_text_clip(bot, 20, ry + 18, 200, L3DS_FONT_SM,
+				  COL_TEXT_MUTED, opt->hw_support);
+
+		const char *rb = active ? "ACTIVE" : opt->dl_req_label;
+		L3dsColor rfg = active ? COL_EMERALD_LT
+				       : (opt->needs_network ? COL_SKY : COL_EMERALD_LT);
+		int rw = ui_text_width(L3DS_FONT_SM, rb);
+		if (rw > 94) rw = 94;
+		ui_draw_text_clip(bot, 302 - rw, ry + 10, 94, L3DS_FONT_SM, rfg, rb);
+	}
+
+	/* Action buttons along bottom */
+	L3dsRect btn_ok = { 10, 178, 152, 34 };
+	L3dsRect btn_aux = { 168, 178, 74, 34 };
+	L3dsRect btn_back = { 248, 178, 62, 34 };
+
+	const char *ok_lbl = "Use Minimal (A)";
+	if (alpine_sel) {
+		if (app->alpine.stage_partial)
+			ok_lbl = "Resume DL (A)";
+		else if (app->alpine.img_installed)
+			ok_lbl = "Use/Re-DL (A)";
+		else
+			ok_lbl = "Download (A)";
+	}
+	ui_fill_round_rect(bot, btn_ok.x, btn_ok.y, btn_ok.w, btn_ok.h, 6,
+			   alpine_sel ? COL_SKY_BG : COL_EMERALD_BG,
+			   alpine_sel ? COL_SKY : COL_EMERALD_LT);
+	int ow = ui_text_width(L3DS_FONT_MD, ok_lbl);
+	ui_draw_text(bot, btn_ok.x + (btn_ok.w - ow) / 2, btn_ok.y + 10,
+		     L3DS_FONT_MD, COL_TEXT, ok_lbl);
+
+	bool show_aux = alpine_sel &&
+			(app->alpine.stage_partial || app->alpine.stage_ready || app->alpine.img_installed);
+	if (show_aux) {
+		const char *aux_lbl = app->alpine.img_installed ? "Remove X" : "Retry X";
+		ui_fill_round_rect(bot, btn_aux.x, btn_aux.y, btn_aux.w, btn_aux.h, 6,
+				   app->alpine.img_installed ? COL_RED_BG : COL_AMBER_BG,
+				   app->alpine.img_installed ? COL_RED : COL_AMBER);
+		int aw = ui_text_width(L3DS_FONT_SM, aux_lbl);
+		ui_draw_text(bot, btn_aux.x + (btn_aux.w - aw) / 2, btn_aux.y + 11,
+			     L3DS_FONT_SM, COL_TEXT, aux_lbl);
+	}
+
+	const char *blbl = first_run ? "Skip B" : "Back B";
+	ui_fill_round_rect(bot, btn_back.x, btn_back.y, btn_back.w, btn_back.h, 6,
+			   COL_CARD, COL_BORDER);
+	int bkw = ui_text_width(L3DS_FONT_SM, blbl);
+	ui_draw_text(bot, btn_back.x + (btn_back.w - bkw) / 2, btn_back.y + 11,
+		     L3DS_FONT_SM, COL_TEXT_SUB, blbl);
+
+	ui_fill_rect(bot, 0, 219, bot->w, 21, COL_HEADER);
+	ui_draw_hline(bot, 0, 218, bot->w, COL_BORDER);
+	ui_draw_text(bot, 10, 224, L3DS_FONT_SM, COL_TEXT_MUTED,
+		     "Up/Down or tap distro  |  A: choose  |  B: offline minimal");
+}
+
 #ifdef __3DS__
 static volatile bool g_redraw_needed = false;
 
@@ -958,6 +1168,7 @@ void l3ds_ui_run_auto_setup(L3dsAppState *app, bool force_files, bool force_nwm)
 	/* Step 4: Save launcher.ini, config.txt, wpa_supplicant.conf, net_profiles, DTBs */
 	draw_progress_frame(app, "4/4  Writing settings & updating DTBs...",
 			    "Passwords are never written to logs", 4, 4, lptrs, nl);
+	bool was_first_run = !app->settings.setup_completed;
 	app->settings.setup_completed = true;
 	char err[160] = {0};
 	bool write_wpa = (app->wifi.valid_count > 0 &&
@@ -968,11 +1179,319 @@ void l3ds_ui_run_auto_setup(L3dsAppState *app, bool force_files, bool force_nwm)
 		snprintf(lbuf[nl++], 192, "[!] Apply warning: %s", err);
 	}
 	l3ds_app_refresh_status(app);
-	draw_progress_frame(app, "Setup finished!", "Opening launcher menu...",
+	draw_progress_frame(app, "Setup finished!",
+			    was_first_run ? "Opening Distro Picker..." : "Opening launcher menu...",
 			    4, 4, lptrs, nl);
 	for (int f = 0; f < 30 && aptMainLoop(); f++)
 		gspWaitForVBlank();
+	if (was_first_run)
+		l3ds_ui_pick_distro(app, true);
 	set_toast(app, COL_EMERALD_LT, "Auto setup complete.");
+}
+
+typedef struct {
+	const L3dsAppState *app;
+	L3dsDistroId id;
+	bool cancelled;
+} DlUiCtx;
+
+static bool dl_progress_cb(const L3dsDlProgress *p, void *ud)
+{
+	DlUiCtx *ctx = (DlUiCtx *)ud;
+	const L3dsDistroInfo *di = l3ds_distro_info(ctx->id);
+
+	if (!aptMainLoop()) {
+		ctx->cancelled = true;
+		return false;
+	}
+	hidScanInput();
+	u32 down = hidKeysDown();
+	if (down & KEY_B) {
+		ctx->cancelled = true;
+		return false;
+	}
+	L3dsRect cancel_btn = { 60, 150, 200, 42 };
+	if (down & KEY_TOUCH) {
+		touchPosition tp;
+		hidTouchRead(&tp);
+		if (l3ds_rect_hit(cancel_btn, tp.px, tp.py)) {
+			ctx->cancelled = true;
+			return false;
+		}
+	}
+
+	L3dsSurface top, bot;
+	get_surfaces(&top, &bot);
+
+	ui_fill_gradient_v(&top, COL_BG_TOP, COL_BG_BOT);
+	draw_top_header(ctx->app, &top);
+	ui_fill_round_rect(&top, 14, 42, 372, 174, 8, COL_CARD, COL_SKY);
+	ui_draw_text_clip(&top, 26, 52, 348, L3DS_FONT_LG, COL_SKY, di->name);
+	ui_draw_text_clip(&top, 26, 74, 348, L3DS_FONT_MD, COL_TEXT,
+			  p->phase ? p->phase : "Downloading...");
+
+	int ov_pct = 0;
+	if (p->overall_total > 0) {
+		uint64_t pct = (p->overall_done * 1000ULL) / p->overall_total;
+		if (pct > 1000ULL) pct = 1000ULL;
+		ov_pct = (int)pct;
+	}
+	ui_draw_progress_bar(&top, 26, 96, 348, 16, ov_pct, 1000, COL_EMERALD);
+
+	char line[128], dstr[24], tstr[24];
+	fmt_bytes_mb(p->overall_done, dstr, sizeof(dstr));
+	fmt_bytes_mb(p->overall_total, tstr, sizeof(tstr));
+	snprintf(line, sizeof(line), "Overall: %s / %s  (%u.%u%%)   Speed: %u KB/s",
+		 dstr, tstr, (unsigned)(ov_pct / 10), (unsigned)(ov_pct % 10),
+		 (unsigned)(p->speed_bps / 1024u));
+	ui_draw_text_clip(&top, 26, 118, 348, L3DS_FONT_SM, COL_EMERALD_LT, line);
+
+	snprintf(line, sizeof(line), "File %d/%d: %s",
+		 p->file_index, p->file_total > 0 ? p->file_total : 1,
+		 p->item ? p->item : "");
+	ui_draw_text_clip(&top, 26, 136, 348, L3DS_FONT_SM, COL_TEXT_SUB, line);
+
+	int f_pct = 0;
+	if (p->file_total_b > 0) {
+		uint64_t fp = (p->file_done * 1000ULL) / p->file_total_b;
+		if (fp > 1000ULL) fp = 1000ULL;
+		f_pct = (int)fp;
+	}
+	ui_draw_progress_bar(&top, 26, 152, 348, 10, f_pct, 1000, COL_SKY);
+
+	ui_draw_text_clip(&top, 26, 170, 348, L3DS_FONT_SM, COL_TEXT_MUTED,
+			  "TLS verified (bundled CA) | SHA-256 + Alpine RSA checked");
+	ui_draw_text_clip(&top, 26, 186, 348, L3DS_FONT_SM, COL_TEXT_MUTED,
+			  "Writing only to sdmc:/linux/alpine/stage (NAND untouched)");
+
+	ui_fill_gradient_v(&bot, COL_BG_TOP, COL_BG_BOT);
+	ui_draw_text(&bot, 48, 60, L3DS_FONT_LG, COL_TEXT, "Downloading over HTTPS...");
+	ui_draw_text(&bot, 26, 88, L3DS_FONT_SM, COL_TEXT_SUB,
+		     "Partial downloads are kept so you can resume later.");
+	ui_draw_text(&bot, 56, 106, L3DS_FONT_SM, COL_EMERALD_LT,
+		     "Keep the 3DS open and near WiFi.");
+
+	ui_fill_round_rect(&bot, cancel_btn.x, cancel_btn.y, cancel_btn.w, cancel_btn.h,
+			   7, COL_AMBER_BG, COL_AMBER);
+	int cw = ui_text_width(L3DS_FONT_MD, "Cancel & Pause  (B)");
+	ui_draw_text(&bot, cancel_btn.x + (cancel_btn.w - cw) / 2, cancel_btn.y + 13,
+		     L3DS_FONT_MD, COL_TEXT, "Cancel & Pause  (B)");
+	present();
+	return true;
+}
+
+static bool run_alpine_download_ui(L3dsAppState *app, L3dsDistroId id, bool clean_retry)
+{
+	char ca_path[256] = {0};
+	if (l3ds_net_find_ca_bundle(app->romfs_root, app->linux_dir,
+				    ca_path, sizeof(ca_path)) != 0) {
+		show_message_modal(app, "Missing CA Certificates",
+				   "Bundled TLS root CA list (cacert.pem) not found.\n\n"
+				   "Refusing to download without TLS certificate verification.\n"
+				   "Re-run Auto Setup or pick Minimal (offline).",
+				   COL_RED);
+		return false;
+	}
+
+	char keys_dir[160];
+	snprintf(keys_dir, sizeof(keys_dir), "%s/keys", app->romfs_root);
+
+	char err[220] = {0};
+	if (l3ds_net_init(err, sizeof(err)) != 0) {
+		l3ds_launcher_log(app->linux_dir, "distro: net init failed: %s", err);
+		show_message_modal(app, "Network Unavailable", err, COL_AMBER);
+		return false;
+	}
+
+	l3ds_launcher_log(app->linux_dir, "distro: starting Alpine download id=%s clean=%d ca=%s",
+			  l3ds_distro_info(id)->ini_key, clean_retry ? 1 : 0, ca_path);
+
+	L3dsNetTransport tr = l3ds_net_default_transport();
+	DlUiCtx uictx = { app, id, false };
+	L3dsDlStatus st = l3ds_alpine_download(&tr, app->sd_root, app->linux_dir,
+					       ca_path, keys_dir, id,
+					       L3DS_ALPINE_DEFAULT_MIRROR,
+					       L3DS_ALPINE_DEFAULT_BRANCH,
+					       clean_retry,
+					       dl_progress_cb, &uictx,
+					       err, sizeof(err));
+	l3ds_net_exit();
+	l3ds_app_refresh_status(app);
+
+	if (st == L3DS_DL_OK) {
+		app->settings.distro = id;
+		if (id == L3DS_DISTRO_ALPINE_ICEWM && app->is_new3ds)
+			app->settings.ui_mode = L3DS_UI_ICEWM;
+		else if (id == L3DS_DISTRO_ALPINE_XFCE && app->is_new3ds)
+			app->settings.ui_mode = L3DS_UI_XFCE;
+		else if (id == L3DS_DISTRO_ALPINE_CONSOLE)
+			app->settings.ui_mode = L3DS_UI_CONSOLE;
+
+		char serr[160] = {0};
+		(void)l3ds_app_apply_all(app, false, serr, sizeof(serr));
+		l3ds_launcher_log(app->linux_dir, "distro: Alpine staged & verified (%s)",
+				  l3ds_distro_info(id)->ini_key);
+		show_message_modal(app, "Alpine Ready for First Boot!",
+				   "All Alpine armhf files were downloaded over HTTPS and\n"
+				   "passed TLS, SHA-256, and Alpine RSA signature checks.\n\n"
+				   "Next step: power off, hold START + POWER, and choose\n"
+				   "'linux3ds_enhanced'. Linux will create the ext4 image\n"
+				   "(/linux/alpine/rootfs.img) and boot into Alpine.\n"
+				   "(Nothing is repartitioned; NAND is untouched.)",
+				   COL_EMERALD_LT);
+		return true;
+	}
+
+	if (st == L3DS_DL_CANCELLED) {
+		l3ds_launcher_log(app->linux_dir, "distro: download cancelled by user (partials kept)");
+		show_message_modal(app, "Download Paused",
+				   "Download was cancelled. Completed packages and partial\n"
+				   "files were kept in /linux/alpine/stage.\n\n"
+				   "Open Distro Picker again to Resume, Clean Retry (X),\n"
+				   "or keep using Minimal (offline).",
+				   COL_AMBER);
+		return false;
+	}
+
+	l3ds_launcher_log(app->linux_dir, "distro: download failed: %s", err);
+	show_message_modal(app, "Download Failed", err, COL_RED);
+	return false;
+}
+
+void l3ds_ui_pick_distro(L3dsAppState *app, bool first_run)
+{
+	int selected = (int)app->settings.distro;
+	if (selected < 0 || selected >= L3DS_DISTRO_COUNT)
+		selected = L3DS_DISTRO_MINIMAL;
+	bool dirty = true;
+
+	while (aptMainLoop()) {
+		if (dirty || g_redraw_needed) {
+			g_redraw_needed = false;
+			L3dsSurface top, bot;
+			get_surfaces(&top, &bot);
+			l3ds_ui_render_distro_picker(app, selected, first_run, &top, &bot);
+			present();
+			dirty = false;
+		}
+
+		hidScanInput();
+		u32 down = hidKeysDown();
+		u32 rep = hidKeysDownRepeat();
+
+		bool trigger_ok = false;
+		bool trigger_aux = false;
+
+		if (down & KEY_B)
+			return;
+		if (rep & (KEY_DUP | KEY_CPAD_UP)) {
+			selected = (selected + L3DS_DISTRO_COUNT - 1) % L3DS_DISTRO_COUNT;
+			dirty = true;
+		} else if (rep & (KEY_DDOWN | KEY_CPAD_DOWN)) {
+			selected = (selected + 1) % L3DS_DISTRO_COUNT;
+			dirty = true;
+		} else if (down & KEY_A) {
+			trigger_ok = true;
+		} else if (down & KEY_X) {
+			trigger_aux = true;
+		} else if (down & KEY_TOUCH) {
+			touchPosition tp;
+			hidTouchRead(&tp);
+			for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
+				L3dsRect rr = { 10, 28 + i * 36, 300, 32 };
+				if (l3ds_rect_hit(rr, tp.px, tp.py)) {
+					selected = i;
+					dirty = true;
+					break;
+				}
+			}
+			if (l3ds_rect_hit((L3dsRect){ 10, 178, 152, 34 }, tp.px, tp.py))
+				trigger_ok = true;
+			else if (l3ds_rect_hit((L3dsRect){ 168, 178, 74, 34 }, tp.px, tp.py))
+				trigger_aux = true;
+			else if (l3ds_rect_hit((L3dsRect){ 248, 178, 62, 34 }, tp.px, tp.py))
+				return;
+		}
+
+		L3dsDistroId chosen = (L3dsDistroId)selected;
+		const L3dsDistroInfo *di = l3ds_distro_info(chosen);
+
+		if (trigger_aux && l3ds_distro_is_alpine(chosen)) {
+			if (app->alpine.img_installed) {
+				int ch = show_choice_modal(
+					app, "Remove Alpine ext4 Image?",
+					"Deletes /linux/alpine/rootfs.img and any staged files\n"
+					"to free SD space, and switches back to Minimal (offline).\n\n"
+					"Your logs, WiFi config, and SSH keys are kept.",
+					COL_RED,
+					"Remove Alpine  (A)", COL_RED_BTN,
+					NULL, 0);
+				if (ch == 1) {
+					(void)l3ds_alpine_remove_install(app->linux_dir);
+					app->settings.distro = L3DS_DISTRO_MINIMAL;
+					char serr[160] = {0};
+					(void)l3ds_app_apply_all(app, false, serr, sizeof(serr));
+					l3ds_app_refresh_status(app);
+					set_toast(app, COL_EMERALD_LT, "Alpine removed; using Minimal.");
+				}
+			} else if (app->alpine.stage_partial || app->alpine.stage_ready) {
+				if (run_alpine_download_ui(app, chosen, true))
+					return;
+			}
+			dirty = true;
+		} else if (trigger_ok) {
+			if (!l3ds_distro_is_alpine(chosen)) {
+				app->settings.distro = L3DS_DISTRO_MINIMAL;
+				char serr[160] = {0};
+				(void)l3ds_app_apply_all(app, false, serr, sizeof(serr));
+				set_toast(app, COL_EMERALD_LT, "Using Minimal (Buildroot, offline).");
+				return;
+			}
+			if (di->n3ds_only_desktop && !app->is_new3ds) {
+				int ok_o3ds = show_choice_modal(
+					app, "Old 3DS RAM Warning (128 MB)",
+					"Alpine IceWM/XFCE desktop needs 256 MB (New 3DS).\n"
+					"On Old 3DS, Alpine will still boot to the text console\n"
+					"with apk, WiFi, SSH, and touch keyboard.\n\n"
+					"Tip: pick 'Alpine Linux (Console)' for a ~9 MB download.",
+					COL_AMBER,
+					"Download Anyway  (A)", COL_AMBER_BG,
+					NULL, 0);
+				if (ok_o3ds != 1) {
+					dirty = true;
+					continue;
+				}
+			}
+			if (app->alpine.img_installed) {
+				int ch = show_choice_modal(
+					app, "Alpine Already Installed",
+					"/linux/alpine/rootfs.img already exists on your SD card.\n\n"
+					"You can switch to booting your existing Alpine image,\n"
+					"or re-download a fresh image (overwrites rootfs.img on\n"
+					"next Linux boot).",
+					COL_SKY,
+					"Boot Existing Image  (A)", COL_EMERALD_BG,
+					"Re-download Fresh  (X)", COL_AMBER_BG);
+				if (ch == 1) {
+					app->settings.distro = chosen;
+					char serr[160] = {0};
+					(void)l3ds_app_apply_all(app, false, serr, sizeof(serr));
+					set_toast(app, COL_EMERALD_LT, "Switched boot distro to Alpine.");
+					return;
+				} else if (ch == 2) {
+					if (run_alpine_download_ui(app, chosen, true))
+						return;
+				}
+				dirty = true;
+			} else {
+				if (run_alpine_download_ui(app, chosen, false))
+					return;
+				dirty = true;
+			}
+		}
+
+		gspWaitForVBlank();
+	}
 }
 
 static void show_log_viewer(const L3dsAppState *app)
@@ -1235,6 +1754,8 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			break;
 		}
 	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
+		l3ds_ui_pick_distro(app, false);
+	} else if (tab == L3DS_TAB_BOOT && idx == 1) {
 		s->ui_mode = (L3dsUiMode)(((int)s->ui_mode + L3DS_UI_COUNT + dir) % L3DS_UI_COUNT);
 		settings_dirty = true;
 		if (l3ds_ui_is_desktop(s->ui_mode) && !app->is_new3ds)
@@ -1248,7 +1769,7 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 				  ? "Linux will open the web browser (SELECT+START quits)."
 				  : "Linux will start at the text console.");
 	} else if (tab == L3DS_TAB_BOOT) {
-		switch (idx - 1) {
+		switch (idx - 2) {
 		case 0:
 			s->boot_mode = (s->boot_mode == L3DS_BOOT_AUTO_WIFI)
 					       ? L3DS_BOOT_SHELL_ONLY
@@ -1341,13 +1862,16 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 	} else if (tab == L3DS_TAB_TOOLS) {
 		switch (idx) {
 		case 0:
+			l3ds_ui_pick_distro(app, false);
+			break;
+		case 1:
 			l3ds_read_last_boot(app->linux_dir, &app->last_boot);
 			show_log_viewer(app);
 			break;
-		case 1:
+		case 2:
 			l3ds_ui_run_auto_setup(app, true, false);
 			break;
-		case 2: {
+		case 3: {
 			L3dsSurface top, bot;
 			get_surfaces(&top, &bot);
 			ui_fill_gradient_v(&top, COL_BG_TOP, COL_BG_BOT);
@@ -1427,7 +1951,7 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			l3ds_app_refresh_status(app);
 			break;
 		}
-		case 3: {
+		case 4: {
 			bool rec = false;
 			char err[160] = {0};
 			if (l3ds_wrapper_recover(app->luma_dir, app->linux_dir,
@@ -1441,7 +1965,7 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			}
 			break;
 		}
-		case 4: {
+		case 5: {
 			char err[160] = {0};
 			if (l3ds_app_apply_all(app, false, err, sizeof(err)) == 0)
 				set_toast(app, COL_EMERALD_LT, "Saved launcher.ini, config.txt & DTBs.");
@@ -1449,7 +1973,7 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 				show_message_modal(app, "Save Error", err, COL_RED);
 			break;
 		}
-		case 5: {
+		case 6: {
 			int ch = show_choice_modal(
 				app, "Reset Settings?",
 				"Reset all launcher options in launcher.ini and config.txt\n"
@@ -1469,7 +1993,7 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			}
 			break;
 		}
-		case 6: {
+		case 7: {
 			int ch = show_choice_modal(
 				app, "Uninstall Linux 3DS from SD?",
 				"Removes /linux/*, /luma/payloads/linux3ds_enhanced.firm,\n"

@@ -82,6 +82,11 @@ void l3ds_app_refresh_status(L3dsAppState *app)
 
 	l3ds_read_last_boot(app->linux_dir, &app->last_boot);
 	l3ds_read_ssh_info(app->linux_dir, &app->ssh);
+	l3ds_alpine_probe_status(app->linux_dir, &app->alpine);
+	if (l3ds_sd_stat_space(app->sd_root, &app->sd_free_bytes, &app->sd_total_bytes) != 0) {
+		app->sd_free_bytes = 0;
+		app->sd_total_bytes = 0;
+	}
 	load_base_bootargs(app);
 }
 

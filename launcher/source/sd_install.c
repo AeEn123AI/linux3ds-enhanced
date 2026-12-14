@@ -328,8 +328,8 @@ bool l3ds_sd_files_up_to_date(const char *romfs_root, const char *sd_root,
 {
 	char mpath[280];
 	join_path(romfs_root, "manifest.txt", mpath, sizeof(mpath));
-	ManifestEntry entries[32];
-	int n = parse_manifest(mpath, ver_out, ver_cap, entries, 32);
+	ManifestEntry entries[64];
+	int n = parse_manifest(mpath, ver_out, ver_cap, entries, 64);
 	if (n <= 0)
 		return false;
 
@@ -376,9 +376,9 @@ int l3ds_sd_install_from_manifest(const char *romfs_root, const char *sd_root,
 
 	char mpath[280];
 	join_path(romfs_root, "manifest.txt", mpath, sizeof(mpath));
-	ManifestEntry entries[32];
+	ManifestEntry entries[64];
 	int n = parse_manifest(mpath, res->bundle_version,
-			       sizeof(res->bundle_version), entries, 32);
+			       sizeof(res->bundle_version), entries, 64);
 	if (n == -2) {
 		snprintf(res->error, sizeof(res->error),
 			 "manifest rejected: disallowed SD path");
