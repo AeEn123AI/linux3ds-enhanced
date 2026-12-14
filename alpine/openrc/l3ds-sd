@@ -1,0 +1,128 @@
+#!/sbin/openrc-run
+# Mount/verify the 3DS SD card (/mnt/sd), clean up any temporary /luma/agb.firm,
+# set up /linux/logs/NNN/, stream /dev/kmsg to SD, and keep SD synced.
+
+description="Nintendo 3DS SD card logging and boot housekeeping"
+
+depend() {
+	need localmount
+	before l3ds-osk l3ds-powerd l3ds-wifi l3ds-ssh l3ds-ui
+}
+
+cleanup_temp_agb_firm() {
+	local marker="$SDL/.agb_active"
+	local active="$SD/luma/agb.firm"
+	local backup="$SD/luma/agb.firm.linux3ds-old"
+
+	if [ ! -f "$marker" ]; then
+		if [ -f "$active" ] && [ ! -f "$backup" ] &&
+		   head -c 16384 "$active" 2>/dev/null | tr '\0' '\n' | grep -Fq 'L3DS-AGBW-V1-S3'; then
+			rm -f "$active"
+			sync
+		fi
+		return 0
+	fi
+
+	local expected owned=0 actual bsha
+	expected=$(tr -d '\r' < "$marker" | sed -n 's/^sha256=//p' | head -n1)
+	if [ -f "$active" ]; then
+		if [ -n "$expected" ]; then
+			actual=$(sha256sum "$active" 2>/dev/null | cut -d' ' -f1)
+			[ "$actual" = "$expected" ] && owned=1
+		fi
+		if [ "$owned" = 0 ] &&
+		   head -c 16384 "$active" 2>/dev/null | tr '\0' '\n' | grep -Fq 'L3DS-AGBW-V1-S3'; then
+			owned=1
+		fi
+		if [ "$owned" = 0 ]; then
+			[ -f "$backup" ] || rm -f "$marker"
+			return 0
+		fi
+		if [ -f "$backup" ]; then
+			bsha=$(sha256sum "$backup" 2>/dev/null | cut -d' ' -f1)
+			if cp "$backup" "$active.restore" 2>/dev/null &&
+			   [ "$(sha256sum "$active.restore" 2>/dev/null | cut -d' ' -f1)" = "$bsha" ] &&
+			   mv -f "$active.restore" "$active" 2>/dev/null; then
+				rm -f "$backup" "$marker"
+				sync
+			else
+				rm -f "$active.restore" 2>/dev/null
+			fi
+		else
+			rm -f "$active" "$marker"
+			sync
+		fi
+	elif [ -f "$backup" ]; then
+		if mv "$backup" "$active" 2>/dev/null; then
+			rm -f "$marker"
+			sync
+		fi
+	else
+		rm -f "$marker"
+		sync
+	fi
+}
+
+start() {
+	. /usr/lib/linux3ds/common.sh
+	ebegin "Starting 3DS SD logging"
+	mkdir -p "$SD"
+	if ! grep -q " $SD " /proc/mounts 2>/dev/null; then
+		dev=/dev/mmcblk0p1; [ -b "$dev" ] || dev=/dev/mmcblk0
+		[ -b "$dev" ] && mount -t vfat -o rw,noatime,flush,utf8 "$dev" "$SD" 2>/dev/null || true
+	fi
+	if ! grep -q " $SD " /proc/mounts 2>/dev/null; then
+		ewarn "SD card not mounted at $SD - logging to RAM only"
+		eend 0
+		return 0
+	fi
+
+	cleanup_temp_agb_firm
+
+	ll=$(cfg LOG_LEVEL 6 | tr -dc 0-7 | cut -c1)
+	[ -n "$ll" ] && echo "$ll" > /proc/sys/kernel/printk 2>/dev/null
+	if [ "$(cfg HANG_PANIC 0)" = 1 ]; then
+		echo 1 > /proc/sys/kernel/softlockup_panic 2>/dev/null
+		echo 1 > /proc/sys/kernel/hung_task_panic 2>/dev/null
+	fi
+
+	mkdir -p "$SDL/logs"
+	n=$(cat "$SDL/logs/counter.txt" 2>/dev/null | tr -dc 0-9)
+	n=$(( ${n:-0} + 1 ))
+	echo "$n" > "$SDL/logs/counter.txt"
+	dir="$SDL/logs/$(printf %03d "$n")"
+	mkdir -p "$dir"
+	echo "$dir" > "$STATE/logdir"
+	echo "$dir" > "$SDL/logs/latest.txt"
+	{
+		echo "boot=chainload"
+		echo "distro=alpine"
+		echo "alpine=$(cat /etc/alpine-release 2>/dev/null || echo unknown)"
+		echo "cpus_online=$(cat /sys/devices/system/cpu/online 2>/dev/null)"
+		echo "uptime=$(cut -d' ' -f1 /proc/uptime)"
+	} > "$dir/boot_info.txt" 2>/dev/null
+
+	for led in /sys/class/leds/*mcu*led*/brightness /sys/class/leds/*3dsmcu*/brightness; do
+		[ -w "$led" ] && echo 0 > "$led" 2>/dev/null
+	done
+
+	cat /dev/kmsg > "$dir/kmsg.log" 2>/dev/null &
+	echo $! > "$STATE/kmsg.pid"
+	( while :; do sleep 2; sync; done ) &
+	echo $! > "$STATE/sync.pid"
+	echo "[3ds-alpine] logging to SD:${dir#$SD}" > /dev/console 2>/dev/null || true
+	eend 0
+}
+
+stop() {
+	. /usr/lib/linux3ds/common.sh
+	ebegin "Stopping 3DS SD logging and syncing"
+	for p in sync kmsg; do
+		if [ -f "$STATE/$p.pid" ]; then
+			kill "$(cat "$STATE/$p.pid" 2>/dev/null)" 2>/dev/null || true
+			rm -f "$STATE/$p.pid"
+		fi
+	done
+	sync
+	eend 0
+}

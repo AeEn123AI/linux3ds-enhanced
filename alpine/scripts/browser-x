@@ -1,0 +1,13 @@
+#!/bin/sh
+# Launch NetSurf inside the X desktop on Alpine (GTK3 netsurf, or netsurf-fb fallback).
+url=${1:-$(. /usr/lib/linux3ds/common.sh; cfg BROWSER_HOME "https://lite.duckduckgo.com/lite/")}
+export HOME=/root
+if command -v netsurf-gtk3 >/dev/null 2>&1; then
+	exec netsurf-gtk3 "$url"
+elif command -v netsurf >/dev/null 2>&1; then
+	exec netsurf "$url"
+elif command -v netsurf-fb >/dev/null 2>&1; then
+	exec netsurf-fb -f x -w 392 -h 196 -b 32 "$url"
+fi
+echo "browser-x: netsurf not installed (apk add netsurf)" >&2
+exit 1

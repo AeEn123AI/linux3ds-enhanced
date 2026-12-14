@@ -1,0 +1,41 @@
+#!/sbin/openrc-run
+# Userspace bottom-screen touch keyboard / trackpad daemon (ctr-osk).
+
+description="Nintendo 3DS bottom-screen touch keyboard (ctr-osk)"
+
+depend() {
+	after l3ds-sd
+}
+
+start() {
+	. /usr/lib/linux3ds/common.sh
+	local pidfile="$STATE/ctr-osk.pid"
+	[ -x /usr/sbin/ctr-osk ] || return 0
+	if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
+		return 0
+	fi
+	ebegin "Starting ctr-osk"
+	local mode pad=""
+	mode=$(cfg BOTTOM_MODE osk)
+	case "$mode" in
+		osk|status|dim) ;;
+		*) mode=osk ;;
+	esac
+	case "$(cfg UI_MODE console)" in
+		browser|desktop|xfce|icewm) pad=--pad ;;
+	esac
+	setsid /usr/sbin/ctr-osk --mode "$mode" $pad --pidfile "$pidfile" < /dev/null > /dev/null 2>&1 &
+	eend 0
+}
+
+stop() {
+	. /usr/lib/linux3ds/common.sh
+	local pidfile="$STATE/ctr-osk.pid"
+	ebegin "Stopping ctr-osk"
+	if [ -f "$pidfile" ]; then
+		pid=$(cat "$pidfile" 2>/dev/null | tr -dc 0-9)
+		[ -n "$pid" ] && kill "$pid" 2>/dev/null || true
+		rm -f "$pidfile"
+	fi
+	eend 0
+}

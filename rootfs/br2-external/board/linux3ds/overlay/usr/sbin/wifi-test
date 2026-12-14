@@ -280,9 +280,9 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 			say "FAIL: could not apply static IP $p_ip/$pfx"
 			finish=1
 		fi
-	elif run udhcpc -i wlan0 -n -q -t 8 -T 3; then
+	elif run udhcpc -i wlan0 -n -q -t 8 -T 3 $([ -x /usr/lib/linux3ds/udhcpc.script ] && echo "-s /usr/lib/linux3ds/udhcpc.script"); then
 		# keep a client running for lease renewals
-		udhcpc -i wlan0 -b -S -x hostname:3ds >/dev/null 2>&1
+		udhcpc -i wlan0 -b -S -x hostname:3ds $([ -x /usr/lib/linux3ds/udhcpc.script ] && echo "-s /usr/lib/linux3ds/udhcpc.script") >/dev/null 2>&1
 		ip4=$(ip -4 addr show wlan0 | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
 		result dhcp "$ip4"
 		say "got IP address $ip4"
@@ -342,7 +342,11 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 	run cat /proc/interrupts
 	# start the SSH server now that there is a network (honors SSH_ENABLE)
 	if [ "$SSH_ENABLE" = 1 ]; then
-		/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1
+		if [ -x /etc/init.d/l3ds-ssh ] && command -v rc-service >/dev/null 2>&1; then
+			rc-service l3ds-ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
+		elif [ -x /etc/init.d/S40ssh ]; then
+			/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
+		fi
 		say "ssh root@$(sed -n 's/^dhcp=//p' $STATE/results) (port 22)"
 	else
 		log "ssh disabled (SSH_ENABLE=0)"

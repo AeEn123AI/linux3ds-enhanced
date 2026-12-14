@@ -1,0 +1,50 @@
+#!/sbin/openrc-run
+# Dropbear SSH server honoring /mnt/sd/linux/config.txt, authorized_keys,
+# and persistent /mnt/sd/linux/ssh/ed25519_host_key.
+
+description="Nintendo 3DS Dropbear SSH server"
+
+depend() {
+	after l3ds-sd l3ds-wifi
+}
+
+start() {
+	. /usr/lib/linux3ds/common.sh
+	if [ "$(cfg SSH_ENABLE 1)" != "1" ]; then
+		log "ssh: disabled by SSH_ENABLE=0 in config.txt"
+		return 0
+	fi
+	if [ -f "$STATE/dropbear.pid" ] && kill -0 "$(cat "$STATE/dropbear.pid" 2>/dev/null)" 2>/dev/null; then
+		return 0
+	fi
+	ebegin "Starting Dropbear SSH"
+	mkdir -p /run/dropbear /root/.ssh
+	local key=/run/dropbear/ed25519_host_key
+	if [ -f "$SDL/ssh/ed25519_host_key" ]; then
+		cp "$SDL/ssh/ed25519_host_key" "$key"
+	else
+		dropbearkey -t ed25519 -f "$key" > /dev/null 2>&1
+		mkdir -p "$SDL/ssh" && cp "$key" "$SDL/ssh/ed25519_host_key" 2>/dev/null || true
+	fi
+	if [ -f "$SDL/authorized_keys" ]; then
+		tr -d '\r' < "$SDL/authorized_keys" > /root/.ssh/authorized_keys
+	fi
+	chmod 700 /root/.ssh
+	chmod 600 /root/.ssh/authorized_keys 2>/dev/null || true
+	local pw
+	pw=$(cfg ROOT_PASSWORD "")
+	[ -n "$pw" ] && echo "root:$pw" | chpasswd > /dev/null 2>&1
+	pw=""
+	dropbear -r "$key" -P "$STATE/dropbear.pid"
+	eend $?
+}
+
+stop() {
+	. /usr/lib/linux3ds/common.sh
+	ebegin "Stopping Dropbear SSH"
+	if [ -f "$STATE/dropbear.pid" ]; then
+		kill "$(cat "$STATE/dropbear.pid" 2>/dev/null)" 2>/dev/null || true
+		rm -f "$STATE/dropbear.pid"
+	fi
+	eend 0
+}

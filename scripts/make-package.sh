@@ -22,6 +22,9 @@ for img in desktop.sqfs xfce.sqfs; do
 	fi
 done
 
+# Local signed Alpine armhf APK repo (our 3DS daemons, OpenRC services & kernel modules)
+APK_REPO_OUT="$SDP/linux/l3ds-repo" "$REPO/scripts/build-apk-repo.sh"
+
 # firm_linux_loader puts the initramfs at 0x27800000 and the DTs reserve
 # 8 MiB there; tell the kernel the exact size, and boot from it.
 size=$(stat -c %s "$INITRD")

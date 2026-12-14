@@ -23,7 +23,7 @@ SDP="$REPO/package/sd"
 STAGE="$OUT/launcher-romfs"
 AGB_OUT="$OUT/agb-wrapper"
 rm -rf "$STAGE" "$AGB_OUT"
-mkdir -p "$STAGE/linux" "$STAGE/payload" "$STAGE/gm9"
+mkdir -p "$STAGE/linux" "$STAGE/payload" "$STAGE/gm9" "$STAGE/ssl" "$STAGE/keys"
 
 # 1. Build and validate synthetic AGB_FIRM wrappers for O3DS and N3DS
 python3 "$REPO/agb_wrapper/build_agb_wrapper.py" \
@@ -45,6 +45,16 @@ done
 for img in desktop.sqfs xfce.sqfs; do
 	[ -f "$SDP/linux/$img" ] && cp "$SDP/linux/$img" "$STAGE/linux/"
 done
+if [ -d "$SDP/linux/l3ds-repo" ]; then
+	cp -a "$SDP/linux/l3ds-repo" "$STAGE/linux/"
+fi
+# Bundled Mozilla/Debian CA root list for 3ds-curl + 3ds-mbedtls TLS verification
+CA_SRC="${L3DS_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}"
+[ -s "$CA_SRC" ] || { echo "missing CA bundle $CA_SRC (install ca-certificates)" >&2; exit 1; }
+cp "$CA_SRC" "$STAGE/ssl/cacert.pem"
+cp "$STAGE/ssl/cacert.pem" "$STAGE/linux/cacert.pem"
+# Bundled official Alpine Linux armhf release signing public keys
+cp "$REPO/alpine/keys/"*.rsa.pub "$STAGE/keys/"
 cp "$SDP/gm9/scripts/linux3ds_dump_nwm.gm9" "$STAGE/gm9/"
 
 # 3. Generate versioned SHA-256 manifest.txt
@@ -76,6 +86,12 @@ add_manifest() {
 	add_manifest update linux/nintendo3ds_ktr.dtb        linux/nintendo3ds_ktr.dtb
 	add_manifest update linux/wpa_supplicant.conf.example linux/wpa_supplicant.conf.example
 	add_manifest update linux/BUILD-INFO.txt             linux/BUILD-INFO.txt
+	add_manifest update linux/cacert.pem                 linux/cacert.pem
+	if [ -d "$STAGE/linux/l3ds-repo" ]; then
+		while IFS= read -r rf; do
+			add_manifest update "linux/l3ds-repo/$rf" "linux/l3ds-repo/$rf"
+		done < <(cd "$STAGE/linux/l3ds-repo" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)
+	fi
 	add_manifest keep   linux/config.txt                 linux/config.txt
 	add_manifest update gm9/linux3ds_dump_nwm.gm9        gm9/scripts/linux3ds_dump_nwm.gm9
 } > "$STAGE/manifest.txt"

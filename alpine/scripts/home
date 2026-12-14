@@ -1,0 +1,3 @@
+#!/bin/sh
+# Cleanly sync ext4 + SD and reboot back to the 3DS HOME Menu.
+exec /usr/sbin/bye -r

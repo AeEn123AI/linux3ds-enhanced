@@ -8,6 +8,15 @@ linux/arm9linuxfw.bin
 linux/config.txt
 linux/desktop.sqfs
 linux/initramfs.cpio.gz
+linux/l3ds-repo/
+linux/l3ds-repo/SHA256SUMS
+linux/l3ds-repo/armhf/
+linux/l3ds-repo/armhf/APKINDEX.tar.gz
+linux/l3ds-repo/armhf/linux3ds-base-0.4.2-r0.apk
+linux/l3ds-repo/armhf/linux3ds-desktop-0.4.2-r0.apk
+linux/l3ds-repo/armhf/linux3ds-kernel-modules-7.3.7-r0.apk
+linux/l3ds-repo/armhf/linux3ds-osk-0.4.2-r0.apk
+linux/l3ds-repo/linux3ds@local.rsa.pub
 linux/nintendo3ds_ctr.dtb
 linux/nintendo3ds_ktr.dtb
 linux/wpa_supplicant.conf.example

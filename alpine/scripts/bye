@@ -1,0 +1,19 @@
+#!/bin/sh
+# Flush logs, stop 3DS OpenRC services cleanly, sync ext4 & SD, and power off
+# (or reboot to HOME Menu with -r).
+mode="poweroff"
+case "${1:-}" in
+	-r|--reboot|reboot|home) mode="reboot" ;;
+esac
+if [ "$mode" = "reboot" ]; then
+	echo "[3ds-alpine] syncing ext4/SD and rebooting to HOME Menu..." > /dev/console 2>/dev/null || true
+else
+	echo "[3ds-alpine] syncing ext4/SD and powering off..." > /dev/console 2>/dev/null || true
+fi
+if command -v rc-service >/dev/null 2>&1; then
+	for svc in l3ds-ui l3ds-wifi l3ds-ssh l3ds-osk l3ds-powerd l3ds-sd; do
+		rc-service "$svc" stop >/dev/null 2>&1 || true
+	done
+fi
+sync
+exec "/sbin/$mode"

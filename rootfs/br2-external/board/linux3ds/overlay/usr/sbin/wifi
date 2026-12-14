@@ -227,8 +227,8 @@ do_up() {
 		[ -n "$p_gw" ] && [ "$p_gw" != "0.0.0.0" ] &&
 			ip route replace default via "$p_gw" dev wlan0 >> "$LOGDIR/wifi.log" 2>&1 || true
 		ip4="$p_ip"
-	elif udhcpc -i wlan0 -n -q -t 8 -T 3 -x hostname:3ds >> "$LOGDIR/wifi.log" 2>&1; then
-		udhcpc -i wlan0 -b -S -x hostname:3ds >/dev/null 2>&1
+	elif udhcpc -i wlan0 -n -q -t 8 -T 3 -x hostname:3ds $([ -x /usr/lib/linux3ds/udhcpc.script ] && echo "-s /usr/lib/linux3ds/udhcpc.script") >> "$LOGDIR/wifi.log" 2>&1; then
+		udhcpc -i wlan0 -b -S -x hostname:3ds $([ -x /usr/lib/linux3ds/udhcpc.script ] && echo "-s /usr/lib/linux3ds/udhcpc.script") >/dev/null 2>&1
 		ip4=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
 	else
 		msg "wifi: associated to ${conn_ssid:-?}, but DHCP failed"
@@ -245,7 +245,11 @@ do_up() {
 	p_proxy=""
 
 	if [ "$SSH_ENABLE" = 1 ]; then
-		/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
+		if [ -x /etc/init.d/l3ds-ssh ] && command -v rc-service >/dev/null 2>&1; then
+			rc-service l3ds-ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
+		elif [ -x /etc/init.d/S40ssh ]; then
+			/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
+		fi
 	fi
 
 	dns_list=$(sed -n 's/^[[:space:]]*nameserver[[:space:]]\+//p' /etc/resolv.conf 2>/dev/null | tr '\n' ' ' | sed 's/ $//')

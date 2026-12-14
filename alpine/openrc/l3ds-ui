@@ -1,0 +1,47 @@
+#!/sbin/openrc-run
+# Start the configured 3DS UI mode (console, browser, xfce, icewm).
+
+description="Nintendo 3DS graphical session (UI_MODE)"
+
+depend() {
+	after l3ds-sd l3ds-osk l3ds-wifi dbus
+}
+
+start() {
+	. /usr/lib/linux3ds/common.sh
+	local mode sess
+	mode=$(cfg UI_MODE console)
+	case "$mode" in
+	desktop|xfce|icewm)
+		sess=xfce
+		[ "$mode" = icewm ] && sess=icewm
+		if [ ! -x /usr/bin/desktop ]; then
+			ewarn "UI_MODE=$mode requested, but linux3ds-desktop is not installed"
+			return 0
+		fi
+		ebegin "Starting 3DS desktop ($sess)"
+		echo "[3ds-alpine] UI_MODE=$mode: starting $sess desktop (SELECT+START quits)" > /dev/console 2>/dev/null || true
+		( sleep 2; /usr/bin/desktop "$sess" ) < /dev/null > /dev/null 2>&1 &
+		eend 0
+		;;
+	browser)
+		if [ -x /usr/bin/desktop ] && command -v icewm >/dev/null 2>&1; then
+			ebegin "Starting 3DS desktop browser"
+			( sleep 2; /usr/bin/desktop icewm ) < /dev/null > /dev/null 2>&1 &
+			eend 0
+		fi
+		;;
+	esac
+	return 0
+}
+
+stop() {
+	ebegin "Stopping 3DS graphical session"
+	for p in $(pidof ctr-xbridge 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+	local i=0
+	while pidof Xvfb > /dev/null 2>&1 && [ $i -lt 30 ]; do
+		sleep 0.2
+		i=$((i + 1))
+	done
+	eend 0
+}

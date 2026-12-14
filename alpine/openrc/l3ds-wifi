@@ -1,0 +1,32 @@
+#!/sbin/openrc-run
+# AR6014 WiFi bring-up using /mnt/sd/linux/wpa_supplicant.conf + nwm.app.
+
+description="Nintendo 3DS AR6014 WiFi helper"
+
+depend() {
+	after l3ds-sd
+	provide net
+}
+
+start() {
+	. /usr/lib/linux3ds/common.sh
+	ebegin "Starting 3DS WiFi"
+	local auto ui
+	auto=$(cfg AUTO_TEST 1)
+	ui=$(cfg UI_MODE console)
+	case "$ui" in
+		browser|desktop|xfce|icewm) auto=0 ;;
+	esac
+	if [ "$auto" = 1 ]; then
+		setsid /usr/sbin/wifi-test < /dev/null > /dev/null 2>&1 &
+	elif [ "$(cfg SHELL_WIFI 1)" = 1 ] || [ "$ui" != console ]; then
+		setsid /usr/sbin/wifi up --quiet < /dev/null > /dev/null 2>&1 &
+	fi
+	eend 0
+}
+
+stop() {
+	ebegin "Stopping 3DS WiFi"
+	/usr/sbin/wifi down --quiet 2>/dev/null || true
+	eend 0
+}
