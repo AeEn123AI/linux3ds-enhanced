@@ -37,3 +37,9 @@ SSH_ENABLE=1
 # (Alternatively put your public key in /linux/authorized_keys.)
 # Do not use the # character in it.
 ROOT_PASSWORD=
+
+# Root filesystem distro: minimal (built-in Buildroot initramfs, offline)
+# or alpine (loop-mounted ext4 image /linux/alpine/rootfs.img)
+DISTRO=minimal
+ALPINE_PROFILE=console
+ALPINE_IMG=alpine/rootfs.img

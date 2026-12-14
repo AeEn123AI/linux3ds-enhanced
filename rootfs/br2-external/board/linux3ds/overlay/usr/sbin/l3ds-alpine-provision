@@ -1,0 +1,336 @@
+#!/bin/sh
+# First-boot Alpine Linux armhf provisioner (runs inside the initramfs).
+#
+# Creates a partition-free ext4 image file on the FAT32 SD card
+# (/mnt/sd/linux/alpine/rootfs.img), verifies all launcher-staged files via
+# SHA-256, extracts the official Alpine minirootfs, installs Alpine packages
+# AND our signed local 3DS .apk repo (NEVER using --allow-untrusted), enables
+# OpenRC services, and leaves the image ready for switch_root.
+#
+# Never touches NAND, never repartitions anything.
+# Usage: l3ds-alpine-provision <sd-mount-dir>
+set -u
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+
+SD="${1:-/mnt/sd}"
+SDL="$SD/linux"
+ALPINE_DIR="$SDL/alpine"
+STAGE="$ALPINE_DIR/stage"
+CONF="$STAGE/install.conf"
+L3DS_REPO="$SDL/l3ds-repo"
+LOGDIR="$SDL/logs"
+mkdir -p "$LOGDIR" 2>/dev/null || true
+LOG="$LOGDIR/alpine-provision.log"
+: > "$LOG" 2>/dev/null || LOG=/tmp/alpine-provision.log
+
+MNT=/tmp/alpine-prov-root
+MOUNTED_IMG=0
+MOUNTED_BINDS=0
+
+say() {
+	echo "[alpine-install] $*" > /dev/console 2>/dev/null || echo "[alpine-install] $*"
+	echo "[alpine-install] $*" >> "$LOG" 2>/dev/null || true
+}
+
+die() {
+	say "ERROR: $*"
+	cleanup
+	sync
+	exit 1
+}
+
+cleanup() {
+	if [ "$MOUNTED_BINDS" = 1 ]; then
+		for d in mnt/stage-repo dev proc sys; do
+			umount "$MNT/$d" 2>/dev/null || umount -l "$MNT/$d" 2>/dev/null || true
+		done
+		MOUNTED_BINDS=0
+	fi
+	if [ "$MOUNTED_IMG" = 1 ]; then
+		sync
+		umount "$MNT" 2>/dev/null || umount -l "$MNT" 2>/dev/null || true
+		MOUNTED_IMG=0
+	fi
+	[ -n "${IMG_TMP:-}" ] && rm -f "$IMG_TMP" 2>/dev/null || true
+}
+
+trap cleanup INT TERM
+
+kv() {
+	local file=$1 key=$2 def=$3 v=""
+	if [ -f "$file" ]; then
+		v=$(tr -d '\r' < "$file" | sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" | tail -n1)
+		v=${v%%#*}
+		v=$(echo "$v" | sed 's/[[:space:]]*$//')
+		v=${v%\"}; v=${v#\"}
+	fi
+	echo "${v:-$def}"
+}
+
+safe_rel() {
+	case "$1" in
+		""|/*|*..*|*\\*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+[ -f "$CONF" ] || die "missing $CONF"
+
+PROFILE=$(kv "$CONF" PROFILE console)
+IMG_REL=$(kv "$CONF" IMG_REL alpine/rootfs.img)
+IMG_MB=$(kv "$CONF" IMG_MB 512 | tr -dc 0-9)
+ALPINE_BRANCH=$(kv "$CONF" ALPINE_BRANCH v3.25)
+MIRROR=$(kv "$CONF" MIRROR "https://dl-cdn.alpinelinux.org/alpine")
+MINI_FILE=$(kv "$CONF" MINIROOTFS_FILE minirootfs.tar.gz)
+MINI_SHA=$(kv "$CONF" MINIROOTFS_SHA256 "")
+KEEP_STAGE=$(kv "$CONF" KEEP_STAGE 0)
+RAW_PKGS=$(kv "$CONF" PACKAGES "")
+
+safe_rel "$IMG_REL" || die "disallowed IMG_REL: $IMG_REL"
+safe_rel "$MINI_FILE" || die "disallowed MINIROOTFS_FILE: $MINI_FILE"
+case "$ALPINE_BRANCH" in
+	v[0-9]*.[0-9]*) ;;
+	*) die "invalid ALPINE_BRANCH: $ALPINE_BRANCH" ;;
+esac
+case "$MIRROR" in
+	https://*) ;;
+	*) die "MIRROR must be https:// ($MIRROR)" ;;
+esac
+
+[ -n "$IMG_MB" ] || IMG_MB=512
+# FAT32 max file size is 4 GiB - 1; clamp safely to [256, 3584] MiB.
+if [ "$IMG_MB" -lt 256 ] || [ "$IMG_MB" -gt 3584 ]; then
+	die "IMG_MB=$IMG_MB out of safe range (256..3584 MiB)"
+fi
+
+IMG="$SDL/$IMG_REL"
+IMG_TMP="${IMG}.tmp"
+mkdir -p "$(dirname "$IMG")" "$MNT"
+
+say "Starting Alpine Linux ($ALPINE_BRANCH armhf, profile=$PROFILE, ${IMG_MB} MiB ext4)"
+
+# 1. Verify SD free space before allocating the image file
+avail_kb=$(df -k "$SD" 2>/dev/null | awk 'NR==2 {print $4}')
+need_kb=$(( (IMG_MB + 32) * 1024 ))
+if [ -n "$avail_kb" ] && [ "$avail_kb" -lt "$need_kb" ]; then
+	die "not enough SD free space: need $((need_kb / 1024)) MiB, have $((avail_kb / 1024)) MiB"
+fi
+
+# 2. Verify SHA-256 of every staged file (reject traversal paths first)
+if [ -f "$STAGE/SHA256SUMS" ]; then
+	say "Verifying SHA-256 of all staged files..."
+	while IFS= read -r line; do
+		[ -n "$line" ] || continue
+		fpath=$(printf '%s\n' "$line" | awk '{print $2}')
+		safe_rel "$fpath" || die "unsafe path in SHA256SUMS: $fpath"
+	done < "$STAGE/SHA256SUMS"
+	(cd "$STAGE" && sha256sum -c SHA256SUMS >> "$LOG" 2>&1) ||
+		die "SHA-256 verification failed for staged files"
+	say "All staged files passed SHA-256 check."
+else
+	[ -n "$MINI_SHA" ] || die "missing both SHA256SUMS and MINIROOTFS_SHA256"
+fi
+
+[ -f "$STAGE/$MINI_FILE" ] || die "missing $STAGE/$MINI_FILE"
+if [ -n "$MINI_SHA" ]; then
+	got_sha=$(sha256sum "$STAGE/$MINI_FILE" | awk '{print $1}')
+	[ "$got_sha" = "$MINI_SHA" ] || die "minirootfs SHA-256 mismatch (got $got_sha, expected $MINI_SHA)"
+fi
+
+# Verify bundled local 3DS APK repo is present
+[ -f "$L3DS_REPO/linux3ds@local.rsa.pub" ] || die "missing $L3DS_REPO/linux3ds@local.rsa.pub"
+[ -f "$L3DS_REPO/armhf/APKINDEX.tar.gz" ] || die "missing $L3DS_REPO/armhf/APKINDEX.tar.gz"
+if [ -f "$L3DS_REPO/SHA256SUMS" ]; then
+	(cd "$L3DS_REPO" && sha256sum -c SHA256SUMS >> "$LOG" 2>&1) ||
+		die "SHA-256 check failed for bundled linux3ds APK repo"
+fi
+
+# 3. Allocate partition-free ext4 image file on SD
+say "Creating ${IMG_MB} MiB ext4 image (/linux/$IMG_REL)..."
+rm -f "$IMG_TMP"
+done_mb=0
+while [ "$done_mb" -lt "$IMG_MB" ]; do
+	chunk=64
+	rem=$((IMG_MB - done_mb))
+	[ "$rem" -lt "$chunk" ] && chunk=$rem
+	dd if=/dev/zero bs=1048576 count="$chunk" >> "$IMG_TMP" 2>> "$LOG" ||
+		die "failed allocating ext4 image at ${done_mb}/${IMG_MB} MiB"
+	done_mb=$((done_mb + chunk))
+	say "  allocated ${done_mb}/${IMG_MB} MiB..."
+done
+
+say "Formatting ext4 filesystem..."
+MKE2FS=$(command -v mke2fs 2>/dev/null || command -v mkfs.ext4 2>/dev/null || true)
+[ -n "$MKE2FS" ] || die "mke2fs / mkfs.ext4 not found"
+"$MKE2FS" -t ext4 -L alpine3ds -O ^64bit -m 1 -F "$IMG_TMP" >> "$LOG" 2>&1 ||
+	die "mke2fs failed"
+
+# 4. Loop-mount the new ext4 image
+mount -t ext4 -o loop,rw,noatime "$IMG_TMP" "$MNT" >> "$LOG" 2>&1 ||
+	die "cannot loop-mount new ext4 image"
+MOUNTED_IMG=1
+
+# 5. Extract official Alpine minirootfs
+say "Extracting Alpine minirootfs..."
+tar -xzf "$STAGE/$MINI_FILE" -C "$MNT" >> "$LOG" 2>&1 ||
+	die "failed extracting $MINI_FILE"
+[ -x "$MNT/sbin/apk" ] || die "/sbin/apk missing in extracted minirootfs"
+
+# 6. Install our local signed 3DS APK repo + public signing key inside rootfs
+say "Installing local signed linux3ds APK repository..."
+mkdir -p "$MNT/etc/apk/keys" "$MNT/var/lib/linux3ds-repo/armhf" "$MNT/mnt/sd" "$MNT/mnt/stage-repo"
+cp "$L3DS_REPO/linux3ds@local.rsa.pub" "$MNT/etc/apk/keys/linux3ds@local.rsa.pub"
+chmod 644 "$MNT/etc/apk/keys/linux3ds@local.rsa.pub"
+cp -a "$L3DS_REPO/armhf/." "$MNT/var/lib/linux3ds-repo/armhf/"
+
+# 7. Bind-mount staged Alpine repo (ro) + /dev, /proc, /sys and run verified apk add
+mount --bind "$STAGE/repo" "$MNT/mnt/stage-repo" >> "$LOG" 2>&1 || die "bind stage-repo failed"
+mount -o remount,ro,bind "$MNT/mnt/stage-repo" 2>/dev/null || true
+mount --bind /dev "$MNT/dev" >> "$LOG" 2>&1 || die "bind /dev failed"
+mount --bind /proc "$MNT/proc" >> "$LOG" 2>&1 || die "bind /proc failed"
+mount --bind /sys "$MNT/sys" >> "$LOG" 2>&1 || die "bind /sys failed"
+MOUNTED_BINDS=1
+
+# Build temporary offline repository list pointing strictly to local signed repos
+STAGE_REPOS="$MNT/tmp/l3ds-stage-repos"
+mkdir -p "$MNT/tmp"
+: > "$STAGE_REPOS"
+echo "/var/lib/linux3ds-repo" >> "$STAGE_REPOS"
+[ -f "$STAGE/repo/main/armhf/APKINDEX.tar.gz" ] && echo "/mnt/stage-repo/main" >> "$STAGE_REPOS"
+[ -f "$STAGE/repo/community/armhf/APKINDEX.tar.gz" ] && echo "/mnt/stage-repo/community" >> "$STAGE_REPOS"
+
+# Sanitize package list (only valid apk package name chars)
+PKGS=""
+if [ -n "$RAW_PKGS" ]; then
+	for p in $RAW_PKGS; do
+		case "$p" in
+			*[!a-zA-Z0-9._+-]*) die "invalid package name: $p" ;;
+			*) PKGS="$PKGS $p" ;;
+		esac
+	done
+else
+	PKGS="openrc busybox-openrc wpa_supplicant iw wireless-regdb dropbear dropbear-openrc ca-certificates e2fsprogs"
+	case "$PROFILE" in
+		icewm) PKGS="$PKGS xvfb xkbcomp xprop dbus dbus-x11 icewm xterm font-dejavu gtk+3.0 thunar hicolor-icon-theme libxtst libxdamage libxfixes netsurf" ;;
+		xfce)  PKGS="$PKGS xvfb xkbcomp xprop dbus dbus-x11 xfwm4 xfce4-panel xfdesktop xfce4-settings thunar xterm font-dejavu adwaita-icon-theme libxtst libxdamage libxfixes netsurf" ;;
+	esac
+fi
+
+# Always include our signed 3DS packages
+PKGS="$PKGS linux3ds-kernel-modules linux3ds-base linux3ds-osk"
+case "$PROFILE" in
+	icewm|xfce) PKGS="$PKGS linux3ds-desktop" ;;
+esac
+
+say "Installing verified packages with apk (RSA signatures enforced)..."
+# NEVER pass --allow-untrusted: apk verifies every Alpine package against
+# /etc/apk/keys/alpine-devel@lists.alpinelinux.org-*.rsa.pub and every 3DS
+# package against /etc/apk/keys/linux3ds@local.rsa.pub.
+chroot "$MNT" /sbin/apk add --no-network --no-cache \
+	--repositories-file /tmp/l3ds-stage-repos \
+	$PKGS >> "$LOG" 2>&1 ||
+	die "apk add failed (signature or dependency error; see $LOG)"
+rm -f "$STAGE_REPOS"
+
+# 8. Configure permanent /etc/apk/repositories (local 3DS repo + official Alpine HTTPS)
+cat > "$MNT/etc/apk/repositories" <<EOF
+/var/lib/linux3ds-repo
+$MIRROR/$ALPINE_BRANCH/main
+$MIRROR/$ALPINE_BRANCH/community
+EOF
+
+# 9. Configure hostname, hosts, fstab, inittab, issue, shell profile
+echo "3ds" > "$MNT/etc/hostname"
+cat > "$MNT/etc/hosts" <<'EOF'
+127.0.0.1	localhost 3ds
+::1		localhost 3ds
+EOF
+
+cat > "$MNT/etc/fstab" <<'EOF'
+# Root (/) is loop-mounted from /mnt/sd/linux/alpine/rootfs.img by the initramfs;
+# /mnt/sd is moved into place before switch_root. Nothing touches NAND.
+tmpfs	/tmp	tmpfs	nosuid,nodev,mode=1777	0 0
+EOF
+
+cat > "$MNT/etc/inittab" <<'EOF'
+# /etc/inittab (linux3ds-enhanced Alpine)
+::sysinit:/sbin/openrc sysinit
+::sysinit:/sbin/openrc boot
+::wait:/sbin/openrc default
+
+tty1::respawn:/sbin/getty 38400 tty1
+::ctrlaltdel:/sbin/reboot
+::shutdown:/sbin/openrc shutdown
+EOF
+# QEMU realview serial console support when /dev/ttyAMA0 is present
+if [ -c /dev/ttyAMA0 ]; then
+	echo "ttyAMA0::respawn:/sbin/getty -L 115200 ttyAMA0 vt100" >> "$MNT/etc/inittab"
+fi
+
+cat > "$MNT/etc/issue" <<EOF
+linux3ds-enhanced - Alpine Linux ($ALPINE_BRANCH armhf, profile: $PROFILE)
+Kernel \r on \m (\l)
+
+EOF
+
+mkdir -p "$MNT/etc/profile.d"
+cat > "$MNT/etc/profile.d/l3ds.sh" <<'EOF'
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[ -r /run/linux3ds/proxy.env ] && . /run/linux3ds/proxy.env
+EOF
+
+# 10. Enable OpenRC services
+say "Enabling OpenRC services..."
+add_svc() {
+	local svc=$1 rl=$2
+	if [ -x "$MNT/etc/init.d/$svc" ]; then
+		chroot "$MNT" /sbin/rc-update add "$svc" "$rl" >> "$LOG" 2>&1 || true
+	fi
+}
+add_svc devfs     sysinit
+add_svc dmesg     sysinit
+add_svc hostname  boot
+add_svc bootmisc  boot
+add_svc l3ds-sd   boot
+add_svc l3ds-osk    default
+add_svc l3ds-powerd default
+add_svc l3ds-wifi   default
+add_svc l3ds-ssh    default
+add_svc l3ds-ui     default
+add_svc dbus        default
+add_svc killprocs shutdown
+add_svc mount-ro  shutdown
+add_svc savecache shutdown
+
+# Record install metadata inside the rootfs
+cat > "$MNT/etc/linux3ds-distro" <<EOF
+DISTRO=alpine
+ALPINE_BRANCH=$ALPINE_BRANCH
+PROFILE=$PROFILE
+IMG_MB=$IMG_MB
+EOF
+
+# 11. Unmount cleanly, fsck, and atomically move image into place
+say "Finalizing ext4 image..."
+for d in mnt/stage-repo dev proc sys; do
+	umount "$MNT/$d" 2>/dev/null || umount -l "$MNT/$d" 2>/dev/null || true
+done
+MOUNTED_BINDS=0
+sync
+umount "$MNT" || die "failed unmounting $MNT"
+MOUNTED_IMG=0
+
+E2FSCK=$(command -v e2fsck 2>/dev/null || true)
+if [ -n "$E2FSCK" ]; then
+	"$E2FSCK" -p "$IMG_TMP" >> "$LOG" 2>&1
+	rc=$?
+	[ "$rc" -lt 4 ] || die "post-install e2fsck failed (rc=$rc)"
+fi
+
+mv -f "$IMG_TMP" "$IMG" || die "failed moving $IMG_TMP to $IMG"
+if [ "$KEEP_STAGE" != "1" ]; then
+	rm -rf "$STAGE"
+fi
+sync
+say "Alpine Linux ($PROFILE) installed to /linux/$IMG_REL!"
+exit 0

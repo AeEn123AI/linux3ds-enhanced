@@ -90,6 +90,17 @@ CONFIG_INPUT_EVDEV=y
 CONFIG_INPUT_UINPUT=y
 
 ## ---------------------------------------------------------------------------
+## Distro rootfs: partition-free ext4 image file (/linux/alpine/rootfs.img)
+## loop-mounted from the FAT32 SD card. Never touches NAND or partitions.
+## ---------------------------------------------------------------------------
+CONFIG_EXT4_FS=y
+CONFIG_EXT4_USE_FOR_EXT2=y
+CONFIG_EXT4_FS_POSIX_ACL=y
+CONFIG_EXT4_FS_SECURITY=y
+CONFIG_TMPFS_POSIX_ACL=y
+CONFIG_FHANDLE=y
+
+## ---------------------------------------------------------------------------
 ## Hang detection (v0.4.2). The detectors only log by default; config.txt
 ## HANG_PANIC=1 makes a soft lockup or a task hung for 120 s panic (and so
 ## blink the notification LED red), see /etc/init.d/S05sd.

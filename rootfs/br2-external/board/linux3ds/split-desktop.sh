@@ -13,7 +13,7 @@ TARGET_DIR=$1
 DSK="$BASE_DIR/desktop-root"
 XFC="$BASE_DIR/xfce-root"
 LIST="$BUILD_DIR/packages-file-list.txt"
-BASE_PKGS=" ar6014-fwextract busybox ctr-osk dropbear ifupdown-scripts initscripts iw libnl skeleton skeleton-init-common skeleton-init-sysv toolchain-external-bootlin urandom-scripts wireless-regdb wpa_supplicant "
+BASE_PKGS=" ar6014-fwextract busybox ctr-osk dropbear e2fsprogs ifupdown-scripts initscripts iw libnl skeleton skeleton-init-common skeleton-init-sysv toolchain-external-bootlin urandom-scripts util-linux-libs wireless-regdb wpa_supplicant "
 BROWSER_PKGS=" ca-certificates dejavu expat freetype libcurl libjpeg libopenssl libpng libzlib netsurf sdl "
 mkdir -p "$DSK" "$XFC"
 [ -f "$LIST" ] || exit 0

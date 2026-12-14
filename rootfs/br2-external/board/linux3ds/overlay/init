@@ -1,24 +1,151 @@
 #!/bin/sh
-# linux3ds-enhanced initramfs /init: buildroot's fs/cpio/init plus a
-# "reached userspace" breadcrumb. On seamless (HOME Menu) boots the ARM9
-# loader is still recording the boot trace to the SD card; stage 0x80 lands
-# in /linux/boot_trace.txt and turns the notification LED white-blue.
+# linux3ds-enhanced initramfs /init:
+#   1. Mounts /dev and emits the seamless-boot stage 0x80 breadcrumb (untouched).
+#   2. On chainload boots, checks /linux/config.txt on SD (read-only peek) for
+#      DISTRO=alpine. If DISTRO is unset or "minimal", cleanly unmounts and
+#      execs Buildroot /sbin/init (100% offline, identical to v0.4.2).
+#   3. If DISTRO=alpine, provisions /linux/alpine/rootfs.img on first boot (if
+#      staged by the launcher), fscks the ext4 image, loop-mounts it on
+#      /newroot, moves /mnt/sd into /newroot/mnt/sd, and switch_roots into
+#      Alpine's /sbin/init (OpenRC). Falls back to Minimal if anything fails.
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
 /bin/mount -t devtmpfs devtmpfs /dev
 
+SEAMLESS=0
 if /bin/mount -t sysfs sysfs /sys 2>/dev/null; then
 	p=/sys/module/boottrace/parameters/stage
 	[ -w "$p" ] && echo 0x80 > "$p" 2>/dev/null
+	SEAMLESS=$(cat /sys/module/boottrace/parameters/seamless 2>/dev/null || echo 0)
 	/bin/umount /sys 2>/dev/null
 fi
 
 # use the /dev/console device node from devtmpfs if possible to not
 # confuse glibc's ttyname_r().
-# This may fail (E.G. booted with console=), and errors from exec will
-# terminate the shell, so use a subshell for the test
 if (exec 0</dev/console) 2>/dev/null; then
     exec 0</dev/console
     exec 1>/dev/console
     exec 2>/dev/console
 fi
+
+cfg_peek() {
+	local file=$1 key=$2 def=$3 v=""
+	if [ -f "$file" ]; then
+		v=$(tr -d '\r' < "$file" | sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" | tail -n1)
+		v=${v%%#*}
+		v=$(echo "$v" | sed 's/[[:space:]]*$//')
+		v=${v%\"}; v=${v#\"}
+	fi
+	echo "${v:-$def}"
+}
+
+safe_relpath() {
+	case "$1" in
+		""|/*|*..*|*\\*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+try_boot_distro() {
+	# Do not alter seamless-boot SD hand-off sequence.
+	[ "$SEAMLESS" = 1 ] && return 1
+
+	/bin/mount -t proc proc /proc 2>/dev/null || true
+	/bin/mount -t sysfs sysfs /sys 2>/dev/null || true
+	mkdir -p /mnt/sd /newroot /run
+
+	# Wait briefly for SD block device (same async MMC probe as S05sd)
+	i=0
+	while [ ! -b /dev/mmcblk0p1 ] && [ ! -b /dev/mmcblk0 ] && [ $i -lt 30 ]; do
+		sleep 0.2; i=$((i + 1))
+	done
+	dev=/dev/mmcblk0p1; [ -b "$dev" ] || dev=/dev/mmcblk0
+	[ -b "$dev" ] || return 1
+
+	# Read-only peek so Minimal boots remain untouched
+	/bin/mount -t vfat -o ro,utf8 "$dev" /mnt/sd 2>/dev/null || return 1
+	distro=$(cfg_peek /mnt/sd/linux/config.txt DISTRO minimal)
+	if [ "$distro" != "alpine" ]; then
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	fi
+
+	img_rel=$(cfg_peek /mnt/sd/linux/config.txt ALPINE_IMG alpine/rootfs.img)
+	if ! safe_relpath "$img_rel"; then
+		echo "[3ds-distro] invalid ALPINE_IMG path; falling back to Minimal" > /dev/console
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	fi
+	img="/mnt/sd/linux/$img_rel"
+
+	# Remount SD read-write for provisioning / loop-mounted ext4 rootfs
+	if ! /bin/mount -t vfat -o remount,rw,noatime,flush,utf8 /mnt/sd 2>/dev/null; then
+		echo "[3ds-distro] cannot remount SD rw; falling back to Minimal" > /dev/console
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	fi
+
+	# First-boot provisioning if launcher staged an Alpine download
+	if [ -f /mnt/sd/linux/alpine/stage/install.conf ]; then
+		echo "[3ds-distro] Alpine install staged on SD; provisioning ext4 rootfs..." > /dev/console
+		if ! /usr/sbin/l3ds-alpine-provision /mnt/sd; then
+			echo "[3ds-distro] Alpine provisioning failed (see /linux/logs/alpine-provision.log)" > /dev/console
+			echo "[3ds-distro] Falling back to Minimal rootfs..." > /dev/console
+			sync
+			/bin/umount /mnt/sd 2>/dev/null || true
+			return 1
+		fi
+	fi
+
+	if [ ! -f "$img" ]; then
+		echo "[3ds-distro] missing /linux/$img_rel; falling back to Minimal" > /dev/console
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	fi
+
+	# Auto-repair ext4 journal / minor inconsistencies from hard power-off
+	e2fsck_bin=$(command -v e2fsck 2>/dev/null || true)
+	if [ -n "$e2fsck_bin" ]; then
+		"$e2fsck_bin" -p "$img" >/dev/null 2>&1
+		rc=$?
+		if [ "$rc" -ge 4 ]; then
+			echo "[3ds-distro] e2fsck failed (rc=$rc) on /linux/$img_rel; falling back to Minimal" > /dev/console
+			/bin/umount /mnt/sd 2>/dev/null || true
+			return 1
+		fi
+	fi
+
+	if ! /bin/mount -t ext4 -o loop,rw,noatime "$img" /newroot 2>/dev/null; then
+		echo "[3ds-distro] failed to loop-mount /linux/$img_rel; falling back to Minimal" > /dev/console
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	fi
+
+	if [ ! -x /newroot/sbin/init ]; then
+		echo "[3ds-distro] /sbin/init missing inside Alpine rootfs; falling back to Minimal" > /dev/console
+		/bin/umount /newroot 2>/dev/null || true
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	fi
+
+	echo "[3ds-distro] switching root to Alpine Linux (/linux/$img_rel)" > /dev/console
+	mkdir -p /newroot/mnt/sd /newroot/dev /newroot/proc /newroot/sys /newroot/run
+	/bin/mount --move /mnt/sd /newroot/mnt/sd || {
+		/bin/umount /newroot 2>/dev/null || true
+		/bin/umount /mnt/sd 2>/dev/null || true
+		return 1
+	}
+	/bin/umount /proc 2>/dev/null || true
+	/bin/umount /sys 2>/dev/null || true
+	/bin/mount --move /dev /newroot/dev 2>/dev/null || true
+
+	exec /sbin/switch_root /newroot /sbin/init "$@"
+	# Should never return
+	return 1
+}
+
+try_boot_distro || {
+	/bin/umount /proc 2>/dev/null || true
+	/bin/umount /sys 2>/dev/null || true
+}
 
 exec /sbin/init "$@"
