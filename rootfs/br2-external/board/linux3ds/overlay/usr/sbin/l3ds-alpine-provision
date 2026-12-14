@@ -162,7 +162,7 @@ done
 say "Formatting ext4 filesystem..."
 MKE2FS=$(command -v mke2fs 2>/dev/null || command -v mkfs.ext4 2>/dev/null || true)
 [ -n "$MKE2FS" ] || die "mke2fs / mkfs.ext4 not found"
-"$MKE2FS" -t ext4 -L alpine3ds -O ^64bit -m 1 -F "$IMG_TMP" >> "$LOG" 2>&1 ||
+"$MKE2FS" -t ext4 -L alpine3ds -O ^64bit -E nodiscard,lazy_itable_init=0,lazy_journal_init=0 -m 1 -F "$IMG_TMP" >> "$LOG" 2>&1 ||
 	die "mke2fs failed"
 
 # 4. Loop-mount the new ext4 image

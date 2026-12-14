@@ -1188,25 +1188,27 @@ static void test_apk_sig_verify_solver_and_alpine_download(void)
 		"# Build signed main repo with all Console root pkgs + a transitive virtual so: dep\n"
 		"specs = []\n"
 		"pkgs = [\n"
-		"    ('musl', '1.2.6-r7', [], ['so:libc.musl-armhf.so.1=1']),\n"
-		"    ('busybox', '1.38.0-r9', ['so:libc.musl-armhf.so.1'], []),\n"
-		"    ('libnl3', '3.11.0-r0', ['so:libc.musl-armhf.so.1'], ['so:libnl-3.so.200=3']),\n"
-		"    ('openrc', '0.64.3-r1', ['so:libc.musl-armhf.so.1'], []),\n"
-		"    ('busybox-openrc', '1.38.0-r9', ['openrc'], []),\n"
-		"    ('wpa_supplicant', '2.12.2-r0', ['so:libnl-3.so.200'], []),\n"
-		"    ('iw', '6.17-r0', ['so:libnl-3.so.200'], []),\n"
-		"    ('wireless-regdb', '2025.10.07-r0', [], []),\n"
-		"    ('dropbear', '2026.94-r0', ['so:libc.musl-armhf.so.1'], []),\n"
-		"    ('dropbear-openrc', '2026.94-r0', ['dropbear', 'openrc'], []),\n"
-		"    ('ca-certificates', '20261020-r0', [], []),\n"
-		"    ('e2fsprogs', '1.47.4-r0', ['so:libc.musl-armhf.so.1'], []),\n"
+		"    ('musl', '1.2.6-r7', [], ['so:libc.musl-armhf.so.1=1'], []),\n"
+		"    ('busybox', '1.38.0-r9', ['so:libc.musl-armhf.so.1'], [], []),\n"
+		"    ('libnl3', '3.11.0-r0', ['so:libc.musl-armhf.so.1'], ['so:libnl-3.so.200=3'], []),\n"
+		"    ('openrc', '0.64.3-r1', ['so:libc.musl-armhf.so.1'], [], []),\n"
+		"    ('busybox-openrc', '1.38.0-r9', ['openrc'], [], []),\n"
+		"    ('wpa_supplicant', '2.12.2-r0', ['so:libnl-3.so.200'], [], []),\n"
+		"    ('wpa_supplicant-openrc', '2.12.2-r0', ['openrc'], [], ['openrc', 'wpa_supplicant=2.12.2-r0']),\n"
+		"    ('iw', '6.17-r0', ['so:libnl-3.so.200'], [], []),\n"
+		"    ('wireless-regdb', '2025.10.07-r0', [], [], []),\n"
+		"    ('dropbear', '2026.94-r0', ['so:libc.musl-armhf.so.1'], [], []),\n"
+		"    ('dropbear-openrc', '2026.94-r0', ['dropbear', 'openrc'], [], []),\n"
+		"    ('ca-certificates', '20261020-r0', [], [], []),\n"
+		"    ('e2fsprogs', '1.47.4-r0', ['so:libc.musl-armhf.so.1'], [], []),\n"
+		"    ('unused-doc', '1.0-r0', [], [], ['docs', 'wpa_supplicant=2.12.2-r0']),\n"
 		"]\n"
-		"for name, ver, deps, provs in pkgs:\n"
+		"for name, ver, deps, provs, iif in pkgs:\n"
 		"    r = os.path.join(d, 'roots', name)\n"
 		"    os.makedirs(os.path.join(r, 'usr/bin'), exist_ok=True)\n"
 		"    open(os.path.join(r, 'usr/bin', name), 'wb').write(f'bin-{name}\\n'.encode())\n"
 		"    specs.append({'pkgname': name, 'pkgver': ver, 'pkgdesc': name,\n"
-		"                  'depends': deps, 'provides': provs, 'root': r})\n"
+		"                  'depends': deps, 'provides': provs, 'install_if': iif, 'root': r})\n"
 		"mjson = os.path.join(d, 'manifest.json')\n"
 		"json.dump(specs, open(mjson, 'w'))\n"
 		"subprocess.run(['python3', '../../scripts/build-apk-repo.py',\n"
@@ -1269,20 +1271,23 @@ static void test_apk_sig_verify_solver_and_alpine_download(void)
 	}
 	assert(l3ds_apk_verify_pkg_file(bad_iw, keys_dir, NULL, NULL, err, sizeof(err)) != 0);
 
-	/* 3. Dependency solver: resolves 9 roots + transitive libnl3, excludes busybox & musl */
+	/* 3. Dependency solver: resolves 9 roots + libnl3 + install_if wpa_supplicant-openrc;
+	 * excludes busybox, musl, and unsatisfied unused-doc! */
 	char mini_path[360];
 	snprintf(mini_path, sizeof(mini_path),
 		 "%s/v3.25/releases/armhf/alpine-minirootfs-3.25.0-armhf.tar.gz", srv_root);
 	L3dsApkPlan plan;
 	assert(l3ds_alpine_solve_deps(idx_path, NULL, mini_path,
 				      L3DS_DISTRO_ALPINE_CONSOLE, &plan, err, sizeof(err)) == 0);
-	assert(plan.count == 10); /* 9 roots + transitive libnl3; musl & busybox excluded */
-	bool saw_libnl3 = false, saw_musl = false;
+	assert(plan.count == 11);
+	bool saw_libnl3 = false, saw_musl = false, saw_wpa_rc = false, saw_doc = false;
 	for (size_t i = 0; i < plan.count; i++) {
 		if (strcmp(plan.items[i].name, "libnl3") == 0) saw_libnl3 = true;
 		if (strcmp(plan.items[i].name, "musl") == 0) saw_musl = true;
+		if (strcmp(plan.items[i].name, "wpa_supplicant-openrc") == 0) saw_wpa_rc = true;
+		if (strcmp(plan.items[i].name, "unused-doc") == 0) saw_doc = true;
 	}
-	assert(saw_libnl3 && !saw_musl);
+	assert(saw_libnl3 && !saw_musl && saw_wpa_rc && !saw_doc);
 	l3ds_apk_plan_free(&plan);
 
 	/* 4. Full l3ds_alpine_download(): cancel mid-way, verify partial status, then resume! */
@@ -1306,8 +1311,8 @@ static void test_apk_sig_verify_solver_and_alpine_download(void)
 				    L3DS_DISTRO_ALPINE_CONSOLE,
 				    "https://mock.local/alpine", "v3.25",
 				    false, NULL, NULL, err, sizeof(err)) == L3DS_DL_OK);
-	/* latest-releases.yaml (1) + remaining packages (< 13 total requests!) */
-	assert(mm.requests < 13);
+	/* latest-releases.yaml (1) + remaining packages (< 14 total requests!) */
+	assert(mm.requests < 14);
 	l3ds_alpine_probe_status(linux_dir, &ast);
 	assert(ast.stage_ready && strcmp(ast.staged_profile, "console") == 0);
 

@@ -44,7 +44,7 @@ cp -a "$MOD_DIR/lib/modules/." "$P_KMOD/lib/modules/"
 # 2. linux3ds-base (WiFi helper, firmware extractor, OpenRC services, power-button, bye/home)
 P_BASE="$STAGE/base"
 OV="$REPO/rootfs/br2-external/board/linux3ds/overlay"
-mkdir -p "$P_BASE/usr/lib/linux3ds" "$P_BASE/usr/sbin" "$P_BASE/etc/init.d"
+mkdir -p "$P_BASE/usr/lib/linux3ds" "$P_BASE/usr/bin" "$P_BASE/usr/sbin" "$P_BASE/etc/init.d"
 cp "$OV/usr/lib/linux3ds/common.sh" "$P_BASE/usr/lib/linux3ds/"
 cp "$OV/usr/lib/linux3ds/redact"    "$P_BASE/usr/lib/linux3ds/"
 cp "$OV/usr/share/udhcpc/default.script" "$P_BASE/usr/lib/linux3ds/udhcpc.script"
@@ -53,11 +53,18 @@ cp "$OV/usr/sbin/wifi-test"         "$P_BASE/usr/sbin/"
 cp "$OV/usr/sbin/power-button"      "$P_BASE/usr/sbin/"
 cp "$REPO/alpine/scripts/bye"       "$P_BASE/usr/sbin/"
 cp "$REPO/alpine/scripts/home"      "$P_BASE/usr/sbin/"
-cp "$BR_OUT/target/usr/sbin/ar6014-fwextract" "$P_BASE/usr/sbin/"
+if [ -x "$BR_OUT/target/usr/bin/ar6014-fwextract" ]; then
+	cp "$BR_OUT/target/usr/bin/ar6014-fwextract" "$P_BASE/usr/bin/"
+elif [ -x "$BR_OUT/target/usr/sbin/ar6014-fwextract" ]; then
+	cp "$BR_OUT/target/usr/sbin/ar6014-fwextract" "$P_BASE/usr/bin/"
+else
+	echo "build-apk-repo: missing ar6014-fwextract in $BR_OUT/target" >&2
+	exit 1
+fi
 cp "$REPO/alpine/openrc/"l3ds-*     "$P_BASE/etc/init.d/"
 chmod 644 "$P_BASE/usr/lib/linux3ds/common.sh"
 chmod 755 "$P_BASE/usr/lib/linux3ds/redact" "$P_BASE/usr/lib/linux3ds/udhcpc.script" \
-          "$P_BASE/usr/sbin/"* "$P_BASE/etc/init.d/"l3ds-*
+          "$P_BASE/usr/bin/"* "$P_BASE/usr/sbin/"* "$P_BASE/etc/init.d/"l3ds-*
 
 # 3. linux3ds-osk (ctr-osk keyboard/trackpad, ctr-mouse circle pad, ctr-powerd)
 P_OSK="$STAGE/osk"

@@ -1144,6 +1144,7 @@ typedef struct {
 	uint32_t csum_off;
 	uint32_t deps_off;
 	uint32_t prov_off;
+	uint32_t iif_off;   /* i: (install_if) tokens, UINT32_MAX = none */
 	uint64_t size;
 	uint32_t prio;
 	uint8_t repo;       /* 0 = main, 1 = community */
@@ -1167,6 +1168,10 @@ typedef struct {
 	ProvNode *pnodes;
 	size_t pnode_cnt;
 	size_t pnode_cap;
+	/* Indices of packages that declare i: (install_if) */
+	int32_t *iif_pkgs;
+	size_t iif_cnt;
+	size_t iif_cap;
 } ApkDb;
 
 static uint32_t fnv1a_str(const char *s, size_t len)
@@ -1185,6 +1190,7 @@ static void apkdb_free(ApkDb *db)
 	free(db->pkgs);
 	free(db->ht_head);
 	free(db->pnodes);
+	free(db->iif_pkgs);
 	memset(db, 0, sizeof(*db));
 }
 
@@ -1278,6 +1284,17 @@ static int apkdb_add_pkg(ApkDb *db, const IdxPkg *p)
 		}
 		free(pcopy);
 	}
+	/* Record packages that carry i: (install_if) for reverse auto-selection */
+	if (p->iif_off != UINT32_MAX) {
+		if (db->iif_cnt >= db->iif_cap) {
+			size_t ncap = db->iif_cap ? db->iif_cap * 2u : 2048u;
+			int32_t *ni = (int32_t *)realloc(db->iif_pkgs, ncap * sizeof(int32_t));
+			if (!ni) return -1;
+			db->iif_pkgs = ni;
+			db->iif_cap = ncap;
+		}
+		db->iif_pkgs[db->iif_cnt++] = idx;
+	}
 	return 0;
 }
 
@@ -1300,6 +1317,7 @@ static void idx_reset_cur(IdxParseState *ps)
 	ps->cur.csum_off = UINT32_MAX;
 	ps->cur.deps_off = UINT32_MAX;
 	ps->cur.prov_off = UINT32_MAX;
+	ps->cur.iif_off = UINT32_MAX;
 	ps->cur.repo = ps->repo;
 	ps->has_pkg = false;
 }
@@ -1349,6 +1367,12 @@ static void idx_handle_line(IdxParseState *ps, const char *ln, size_t len)
 	case 'p':
 		ps->cur.prov_off = arena_put(&ps->db->arena, val, vlen);
 		if (ps->cur.prov_off == UINT32_MAX) ps->failed = true;
+		break;
+	case 'i':
+		if (vlen > 0) {
+			ps->cur.iif_off = arena_put(&ps->db->arena, val, vlen);
+			if (ps->cur.iif_off == UINT32_MAX) ps->failed = true;
+		}
 		break;
 	case 'S': {
 		char tmp[32];
@@ -1518,14 +1542,19 @@ static void idx_tar_cb(const uint8_t *data, size_t len, void *ud)
 	idx_feed_bytes((IdxParseState *)ud, data, len);
 }
 
-/* Mark packages already present in minirootfs's lib/apk/db/installed */
+/* Mark packages already present in minirootfs's lib/apk/db/installed.
+ * When ver != NULL, require exact version match so if the online repo has a
+ * newer security update for a minirootfs package that a new dep requires,
+ * our solver stages the updated .apk rather than failing offline apk add. */
 typedef struct {
 	ApkDb *db;
 	char line[256];
 	size_t llen;
+	char cur_pkg[128];
+	char cur_ver[64];
 } MiniMarkState;
 
-static void mark_mini_pkg(ApkDb *db, const char *name, size_t len)
+static void mark_mini_pkg(ApkDb *db, const char *name, size_t len, const char *ver)
 {
 	uint32_t h = fnv1a_str(name, len) & (uint32_t)db->ht_mask;
 	for (int32_t n = db->ht_head[h]; n >= 0; n = db->pnodes[n].next) {
@@ -1533,10 +1562,22 @@ static void mark_mini_pkg(ApkDb *db, const char *name, size_t len)
 		if (strlen(k) == len && memcmp(k, name, len) == 0) {
 			IdxPkg *p = &db->pkgs[db->pnodes[n].pkg_idx];
 			const char *pn = db->arena.data + p->name_off;
-			if (strlen(pn) == len && memcmp(pn, name, len) == 0)
-				p->state = 1; /* already installed in minirootfs */
+			if (strlen(pn) == len && memcmp(pn, name, len) == 0) {
+				if (!ver || !*ver ||
+				    strcmp(db->arena.data + p->ver_off, ver) == 0)
+					p->state = 1; /* already installed in minirootfs */
+			}
 		}
 	}
+}
+
+static void mini_commit(MiniMarkState *ms)
+{
+	if (ms->cur_pkg[0])
+		mark_mini_pkg(ms->db, ms->cur_pkg, strlen(ms->cur_pkg),
+			      ms->cur_ver[0] ? ms->cur_ver : NULL);
+	ms->cur_pkg[0] = '\0';
+	ms->cur_ver[0] = '\0';
 }
 
 static void mini_tar_cb(const uint8_t *data, size_t len, void *ud)
@@ -1545,13 +1586,88 @@ static void mini_tar_cb(const uint8_t *data, size_t len, void *ud)
 	for (size_t i = 0; i < len; i++) {
 		char c = (char)data[i];
 		if (c == '\n') {
-			if (ms->llen > 2 && ms->line[0] == 'P' && ms->line[1] == ':')
-				mark_mini_pkg(ms->db, ms->line + 2, ms->llen - 2);
+			if (ms->llen == 0) {
+				mini_commit(ms);
+			} else if (ms->llen > 2 && ms->line[1] == ':') {
+				size_t vl = ms->llen - 2;
+				if (ms->line[0] == 'P') {
+					if (vl >= sizeof(ms->cur_pkg)) vl = sizeof(ms->cur_pkg) - 1;
+					memcpy(ms->cur_pkg, ms->line + 2, vl);
+					ms->cur_pkg[vl] = '\0';
+				} else if (ms->line[0] == 'V') {
+					if (vl >= sizeof(ms->cur_ver)) vl = sizeof(ms->cur_ver) - 1;
+					memcpy(ms->cur_ver, ms->line + 2, vl);
+					ms->cur_ver[vl] = '\0';
+				}
+			}
 			ms->llen = 0;
-		} else if (ms->llen + 1 < sizeof(ms->line)) {
+		} else if (c != '\r' && ms->llen + 1 < sizeof(ms->line)) {
 			ms->line[ms->llen++] = c;
 		}
 	}
+}
+
+/* Check whether any active (installed or planned) package provides `sym` */
+static bool is_sym_active(const ApkDb *db, const char *sym, size_t slen)
+{
+	uint32_t h = fnv1a_str(sym, slen) & (uint32_t)db->ht_mask;
+	for (int32_t n = db->ht_head[h]; n >= 0; n = db->pnodes[n].next) {
+		const char *k = db->arena.data + db->pnodes[n].key_off;
+		if (strlen(k) == slen && memcmp(k, sym, slen) == 0) {
+			if (db->pkgs[db->pnodes[n].pkg_idx].state != 0)
+				return true;
+		}
+	}
+	return false;
+}
+
+/* Evaluate an APKINDEX `i:` (install_if) expression against active packages */
+static bool iif_satisfied(const ApkDb *db, int32_t pi)
+{
+	const IdxPkg *pkg = &db->pkgs[pi];
+	if (pkg->iif_off == UINT32_MAX)
+		return false;
+	const char *p = db->arena.data + pkg->iif_off;
+	int tokens = 0;
+	while (*p) {
+		while (*p == ' ') p++;
+		if (!*p) break;
+		const char *t = p;
+		while (*p && *p != ' ') p++;
+		size_t tl = (size_t)(p - t);
+		bool neg = false;
+		if (tl > 0 && t[0] == '!') {
+			neg = true;
+			t++;
+			tl--;
+		}
+		tl = strip_ver_op(t, tl);
+		if (tl == 0)
+			continue;
+		tokens++;
+		bool active = is_sym_active(db, t, tl);
+		if (neg ? active : !active)
+			return false;
+	}
+	if (tokens == 0)
+		return false;
+	/* Also skip if this package explicitly conflicts (!sym) with an active pkg */
+	if (pkg->deps_off != UINT32_MAX) {
+		const char *d = db->arena.data + pkg->deps_off;
+		while (*d) {
+			while (*d == ' ') d++;
+			if (!*d) break;
+			const char *t = d;
+			while (*d && *d != ' ') d++;
+			size_t tl = (size_t)(d - t);
+			if (tl > 1 && t[0] == '!') {
+				size_t cl = strip_ver_op(t + 1, tl - 1);
+				if (cl > 0 && is_sym_active(db, t + 1, cl))
+					return false;
+			}
+		}
+	}
+	return true;
 }
 
 /* Pick the best provider package for dependency token `sym[0..slen)` */
@@ -1682,6 +1798,7 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
 		ms.db = &db;
 		(void)stream_targz_member(minirootfs_tgz, 0, "lib/apk/db/installed",
 					  mini_tar_cb, &ms);
+		mini_commit(&ms);
 	} else {
 		/* Fallback seed if minirootfs path omitted in unit tests */
 		static const char *const base_mini[] = {
@@ -1691,7 +1808,7 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
 			"musl", "musl-utils", "scanelf", "ssl_client", "zlib", NULL
 		};
 		for (int i = 0; base_mini[i]; i++)
-			mark_mini_pkg(&db, base_mini[i], strlen(base_mini[i]));
+			mark_mini_pkg(&db, base_mini[i], strlen(base_mini[i]), NULL);
 	}
 
 	/* BFS transitive closure */
@@ -1724,39 +1841,68 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
 		queue[qtail++] = pi;
 	}
 
-	while (qhead < qtail) {
-		int32_t cur_pi = queue[qhead++];
-		uint32_t doff = db.pkgs[cur_pi].deps_off;
-		if (doff == UINT32_MAX)
-			continue;
-		const char *p = db.arena.data + doff;
-		while (*p) {
-			while (*p == ' ') p++;
-			if (!*p) break;
-			const char *t = p;
-			while (*p && *p != ' ') p++;
-			size_t tl = (size_t)(p - t);
-			if (tl == 0 || t[0] == '!')
-				continue; /* conflict, not a dependency */
-			tl = strip_ver_op(t, tl);
-			if (tl == 0)
+	/* Fixed-point loop: BFS transitive deps + reverse `i:` (install_if) triggers */
+	for (;;) {
+		while (qhead < qtail) {
+			int32_t cur_pi = queue[qhead++];
+			uint32_t doff = db.pkgs[cur_pi].deps_off;
+			if (doff == UINT32_MAX)
 				continue;
-			bool sat = false;
-			int32_t dep_pi = pick_provider(&db, t, tl, &sat);
-			if (sat)
-				continue;
-			if (dep_pi < 0) {
-				char miss[80];
-				size_t ml = tl < sizeof(miss) - 1 ? tl : sizeof(miss) - 1;
-				memcpy(miss, t, ml); miss[ml] = '\0';
-				free(queue);
-				apkdb_free(&db);
-				l3ds_apk_plan_free(plan);
-				if (err) snprintf(err, err_cap, "unresolved Alpine dependency: %s", miss);
-				return -1;
+			const char *p = db.arena.data + doff;
+			while (*p) {
+				while (*p == ' ') p++;
+				if (!*p) break;
+				const char *t = p;
+				while (*p && *p != ' ') p++;
+				size_t tl = (size_t)(p - t);
+				if (tl == 0 || t[0] == '!')
+					continue; /* conflict, not a dependency */
+				tl = strip_ver_op(t, tl);
+				if (tl == 0)
+					continue;
+				bool sat = false;
+				int32_t dep_pi = pick_provider(&db, t, tl, &sat);
+				if (sat)
+					continue;
+				if (dep_pi < 0) {
+					char miss[80];
+					size_t ml = tl < sizeof(miss) - 1 ? tl : sizeof(miss) - 1;
+					memcpy(miss, t, ml); miss[ml] = '\0';
+					free(queue);
+					apkdb_free(&db);
+					l3ds_apk_plan_free(plan);
+					if (err) snprintf(err, err_cap, "unresolved Alpine dependency: %s", miss);
+					return -1;
+				}
+				db.pkgs[dep_pi].state = 2;
+				if (plan_push(plan, &db, dep_pi) != 0) {
+					free(queue); apkdb_free(&db); l3ds_apk_plan_free(plan);
+					return -1;
+				}
+				if (qtail >= qcap) {
+					qcap *= 2u;
+					int32_t *nq = (int32_t *)realloc(queue, qcap * sizeof(int32_t));
+					if (!nq) {
+						free(queue); apkdb_free(&db); l3ds_apk_plan_free(plan);
+						return -1;
+					}
+					queue = nq;
+				}
+				queue[qtail++] = dep_pi;
 			}
-			db.pkgs[dep_pi].state = 2;
-			if (plan_push(plan, &db, dep_pi) != 0) {
+		}
+
+		/* Check reverse `i:` (install_if) triggers (e.g., wpa_supplicant-openrc,
+		 * ifupdown-ng-wifi, dbus-openrc) that apk automatically selects. */
+		bool added_iif = false;
+		for (size_t i = 0; i < db.iif_cnt; i++) {
+			int32_t pi = db.iif_pkgs[i];
+			if (db.pkgs[pi].state != 0)
+				continue;
+			if (!iif_satisfied(&db, pi))
+				continue;
+			db.pkgs[pi].state = 2;
+			if (plan_push(plan, &db, pi) != 0) {
 				free(queue); apkdb_free(&db); l3ds_apk_plan_free(plan);
 				return -1;
 			}
@@ -1769,8 +1915,11 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
 				}
 				queue = nq;
 			}
-			queue[qtail++] = dep_pi;
+			queue[qtail++] = pi;
+			added_iif = true;
 		}
+		if (!added_iif)
+			break;
 	}
 
 	free(queue);

@@ -36,7 +36,9 @@ def gzip_bytes(raw: bytes) -> bytes:
     return buf.getvalue()
 
 
-def tar_single_bytes(name: str, payload: bytes, mode: int = 0o644, mtime: int = 0) -> bytes:
+def tar_single_bytes(
+    name: str, payload: bytes, mode: int = 0o644, mtime: int = 0, cut: bool = False
+) -> bytes:
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tf:
         ti = tarfile.TarInfo(name=name)
@@ -48,7 +50,14 @@ def tar_single_bytes(name: str, payload: bytes, mode: int = 0o644, mtime: int = 
         ti.uname = "root"
         ti.gname = "root"
         tf.addfile(ti, io.BytesIO(payload))
-    return buf.getvalue()
+    raw = buf.getvalue()
+    if cut:
+        # APKv2 non-final gzip streams MUST omit trailing 512-byte EOF zero blocks
+        # (equivalent to `abuild-tar --cut`) because apk-tools concatenates the
+        # uncompressed streams into a single logical tar archive.
+        exact_len = 512 + ((len(payload) + 511) // 512) * 512
+        raw = raw[:exact_len]
+    return raw
 
 
 def tar_multi_bytes(items: list[tuple[str, bytes, int]], mtime: int = 0) -> bytes:
@@ -64,7 +73,12 @@ def tar_multi_bytes(items: list[tuple[str, bytes, int]], mtime: int = 0) -> byte
             ti.uname = "root"
             ti.gname = "root"
             tf.addfile(ti, io.BytesIO(payload))
-    return buf.getvalue()
+    # Trim tarfile's 10 KiB record padding down to standard 2x512-byte EOF blocks
+    raw = buf.getvalue()
+    zero_block = b"\x00" * 512
+    while len(raw) >= 1536 and raw[-1536:] == zero_block * 3:
+        raw = raw[:-512]
+    return raw
 
 
 def build_data_stream(root_dir: str, mtime: int) -> tuple[bytes, int]:
@@ -171,6 +185,7 @@ def build_apk(spec: dict, privkey_path: str, out_dir: str, builddate: int) -> di
     pkgdesc = spec["pkgdesc"]
     depends = spec.get("depends", [])
     provides = spec.get("provides", [])
+    install_if = spec.get("install_if", [])
     root_dir = spec["root"]
 
     data_gz, installed_size = build_data_stream(root_dir, builddate)
@@ -193,12 +208,14 @@ def build_apk(spec: dict, privkey_path: str, out_dir: str, builddate: int) -> di
         pkginfo_lines.append(f"depend = {dep}")
     for prov in provides:
         pkginfo_lines.append(f"provides = {prov}")
+    if install_if:
+        pkginfo_lines.append(f"install_if = {' '.join(install_if)}")
     pkginfo_lines.append(f"datahash = {datahash}")
     pkginfo_bytes = ("\n".join(pkginfo_lines) + "\n").encode("utf-8")
 
-    ctrl_gz = gzip_bytes(tar_single_bytes(".PKGINFO", pkginfo_bytes, 0o644, builddate))
+    ctrl_gz = gzip_bytes(tar_single_bytes(".PKGINFO", pkginfo_bytes, 0o644, builddate, cut=True))
     sig_bytes = rsa_sign_sha1(privkey_path, ctrl_gz)
-    sig_gz = gzip_bytes(tar_single_bytes(f".SIGN.RSA.{KEY_NAME}", sig_bytes, 0o644, builddate))
+    sig_gz = gzip_bytes(tar_single_bytes(f".SIGN.RSA.{KEY_NAME}", sig_bytes, 0o644, builddate, cut=True))
 
     apk_bytes = sig_gz + ctrl_gz + data_gz
     apk_name = f"{pkgname}-{pkgver}.apk"
@@ -221,6 +238,7 @@ def build_apk(spec: dict, privkey_path: str, out_dir: str, builddate: int) -> di
         "t": str(builddate),
         "D": " ".join(depends),
         "p": " ".join(provides),
+        "i": " ".join(install_if),
         "_file": apk_name,
     }
 
@@ -274,6 +292,8 @@ def build_repo(manifest_path: str, out_root: str, privkey_in: str | None, buildd
                 lines.append(f"D:{e['D']}")
             if e["p"]:
                 lines.append(f"p:{e['p']}")
+            if e.get("i"):
+                lines.append(f"i:{e['i']}")
             stanzas.append("\n".join(lines) + "\n")
         index_bytes = ("\n".join(stanzas) + "\n").encode("utf-8")
         desc_bytes = b"linux3ds-enhanced local armhf repository\n"
@@ -284,7 +304,9 @@ def build_repo(manifest_path: str, out_root: str, privkey_in: str | None, buildd
         )
         idx_gz = gzip_bytes(idx_tar)
         idx_sig = rsa_sign_sha1(privkey_path, idx_gz)
-        idx_sig_gz = gzip_bytes(tar_single_bytes(f".SIGN.RSA.{KEY_NAME}", idx_sig, 0o644, builddate))
+        idx_sig_gz = gzip_bytes(
+            tar_single_bytes(f".SIGN.RSA.{KEY_NAME}", idx_sig, 0o644, builddate, cut=True)
+        )
 
         idx_path = os.path.join(arch_dir, "APKINDEX.tar.gz")
         with open(idx_path, "wb") as f:
@@ -324,10 +346,12 @@ def verify_repo(out_root: str) -> None:
             if got != exp:
                 raise RuntimeError(f"SHA-256 mismatch for {rel}: {got} != {exp}")
 
-    # 2. Verify APKINDEX.tar.gz RSA signature
+    # 2. Verify APKINDEX.tar.gz RSA signature (and no trailing EOF zero block in Stream 0)
     idx_streams = split_gzip_streams(open(idx_path, "rb").read())
     if len(idx_streams) != 2:
         raise RuntimeError(f"APKINDEX.tar.gz expected 2 gzip streams, got {len(idx_streams)}")
+    if len(idx_streams[0][1]) >= 512 and idx_streams[0][1][-512:] == b"\x00" * 512:
+        raise RuntimeError("APKINDEX.tar.gz Stream 0 must omit trailing 512-byte EOF blocks")
     tf0 = tarfile.open(fileobj=io.BytesIO(idx_streams[0][1]), mode="r:")
     sig_m = tf0.getmembers()[0]
     if sig_m.name != f".SIGN.RSA.{KEY_NAME}":
@@ -356,6 +380,9 @@ def verify_repo(out_root: str) -> None:
         streams = split_gzip_streams(raw)
         if len(streams) != 3:
             raise RuntimeError(f"{apk_path}: expected 3 gzip streams, got {len(streams)}")
+        for s_idx in (0, 1):
+            if len(streams[s_idx][1]) >= 512 and streams[s_idx][1][-512:] == b"\x00" * 512:
+                raise RuntimeError(f"{apk_path}: Stream {s_idx} must omit trailing 512-byte EOF blocks")
 
         # RSA signature over Stream 1
         ptf0 = tarfile.open(fileobj=io.BytesIO(streams[0][1]), mode="r:")
