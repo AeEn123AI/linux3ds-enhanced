@@ -21,13 +21,30 @@ in `/linux`; only the Luma payload was renamed to `linux3ds_enhanced.firm`,
 and the launcher removes the old `linux3ds_wifi.firm` copy automatically.)
 
 * Research and design notes: [WIFI.md](WIFI.md)
+* Distro picker, Alpine `armhf` / ARM11 verification, & RPi OS / Debian notes: [docs/DISTROS.md](docs/DISTROS.md)
+* Security & NAND-safety audit reading guide: [docs/AUDIT.md](docs/AUDIT.md)
 * Hardware test guide (also shipped in both release zips): [docs/HW_TEST.md](docs/HW_TEST.md)
 * Synthetic AGB_FIRM firmlaunch wrapper notes: [agb_wrapper/README.md](agb_wrapper/README.md)
 * Launcher screenshots (`azahar_*.png` captured in Azahar; `menu_*.png` full 400×480 dual-screen renders from `ui_menu.c`): [docs/screenshots/](docs/screenshots/)
 * Later phases: [ROADMAP.md](ROADMAP.md)
 * CI and how release zips are built and verified: [docs/CI.md](docs/CI.md)
 
-## Boot modes
+## Boot modes & Distros
+
+In the launcher's first-run setup (and anytime via *Boot → Linux Distro* or
+*Tools → Distro Picker*), you can pick:
+
+* **Minimal (Buildroot, default, offline):** built-in initramfs + squashfs,
+  works with zero internet access.
+* **Alpine Linux (`armhf`, HTTPS download):** real writable ext4 rootfs image
+  (`/linux/alpine/rootfs.img`, loop-mounted, never repartitions the SD card),
+  `apk` package manager, OpenRC services, and our bundled signed local 3DS APK
+  repo (`linux3ds-kernel-modules`, `linux3ds-base`, `linux3ds-osk`,
+  `linux3ds-desktop`) so `apk upgrade` never clobbers 3DS support. Offers
+  **Console**, **IceWM**, and **XFCE**. See [docs/DISTROS.md](docs/DISTROS.md)
+  and [docs/AUDIT.md](docs/AUDIT.md).
+
+Boot modes (Minimal and Alpine):
 
 * **Console** (default): Linux text console on the top screen, userspace
   touch keyboard (`ctr-osk`) on the bottom screen.
@@ -111,6 +128,8 @@ test/qemu/run-desktop-test.sh xfce     # and: icewm
 python3 tools/ar6014-fwextract/test_fwextract.py <host-built extractor> [extract_wifi.py]
 test/qemu/build-qemu-kernel.sh && test/qemu/build-hostapd.sh
 test/qemu/run-test.sh
+test/qemu/run-alpine-test.sh
+python3 test/test_apk_and_ext4.py -v
 ```
 
 * `agb_wrapper/test_wrapper.py`: validates the synthetic `agb_o3ds.firm` and
@@ -132,6 +151,10 @@ test/qemu/run-test.sh
   Thunar and NetSurf, and records startup time, RAM and 400x240 screenshots.
 * `run-test.sh`: boots the real initramfs on QEMU `realview-eb-mpcore` three
   times (including `mac80211_hwsim` fake WPA2 AP, redaction, DHCP, ping, SSH).
+* `run-alpine-test.sh`: verifies official Alpine 3.25 `armhf` RSA signatures
+  and deps, builds our signed local 3DS APK repo, and boots QEMU ARM11 MPCore
+  twice (first-boot ext4 provisioning + OpenRC + `apk upgrade --simulate` +
+  second-boot persistence).
 
 What cannot be tested without real hardware: the 3DS SD/SDIO controllers,
 AR6014 bring-up on 7.3.7, retail Process9 NWM read-only permissions, and the

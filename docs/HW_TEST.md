@@ -24,8 +24,10 @@ You can use either:
   the GodMode9 script, edit `wpa_supplicant.conf`, and boot via `START+POWER`
   from Luma's chainloader.
 
-> **Hardware qualification note:** All host unit tests (12/12 under ASan/UBSan),
-> Luma3DS `patchAgbFirm` simulations (v13.3.3 / v13.4 / v13.5), the 3-boot QEMU
+> **Hardware qualification note:** All host unit tests (17/17 launcher suites
+> under ASan/UBSan + APK repo/ext4/TLS safety tests), Luma3DS `patchAgbFirm`
+> simulations (v13.3.3 / v13.4 / v13.5), the 2-boot QEMU ARM11 MPCore Alpine
+> 3.25 `armhf` ext4 test (`test/qemu/run-alpine-test.sh`, 11/11), the 3-boot QEMU
 > `mac80211_hwsim` WiFi test, and the Azahar emulator CIA test pass. Initial
 > testing on a retail New 3DS XL (Luma3DS v13.x) confirmed **FBI CIA install,
 > launcher boot, RomFS→SD setup, and read-only 3DS CFG WiFi slot auto-import
@@ -449,6 +451,90 @@ while the desktop runs.
 5. Send back `/linux/logs/NNN/` (`desktop.log`, `xvfb.log`,
    `desktop-mem-*.txt`) and a photo of each desktop.
 
+### Test steps for Distro Picker & Alpine Linux (`distro-picker`)
+
+Please run these in order on real hardware (New 3DS XL, and Old 3DS if available).
+Keep using **`START+POWER` → `linux3ds_enhanced`** to boot Linux (seamless boot
+is untouched on this branch).
+
+#### 1. Minimal offline regression test (WiFi OFF)
+
+1. Turn the 3DS wireless switch / WiFi **OFF** (or disconnect from WiFi).
+2. Install the new `linux3ds-enhanced.cia` with FBI and launch **linux3ds-enhanced**.
+3. Let automatic setup run (installs SD files, `linux/cacert.pem`, and the signed
+   local 3DS APK repo `linux/l3ds-repo/`).
+4. On first run, the **Distro Picker** opens automatically. Check that all 4
+   options show SD space, actual SD free space, RAM, Old/New 3DS support, and
+   download size:
+   * `Minimal (Buildroot)` — `0 MB (offline)`
+   * `Alpine Linux (Console)` — `~8 MB (HTTPS)`
+   * `Alpine Linux (IceWM)` — `~125 MB (HTTPS)`
+   * `Alpine Linux (XFCE)` — `~128 MB (HTTPS)`
+5. Press **A** on **Minimal (Buildroot)** (or **B** to skip). Confirm it finishes
+   immediately with **no network required**.
+6. Power off, hold **START + POWER** → `linux3ds_enhanced`. Confirm Minimal boots
+   identically to v0.4.2, then run `bye`.
+
+#### 2. Alpine Linux (Console) download, resume & first-boot test
+
+1. Turn 3DS WiFi **ON** and confirm the console date/time in System Settings is
+   reasonably accurate (TLS certificate verification checks cert validity dates).
+2. Open **linux3ds-enhanced** → *Boot* → **Linux Distro** (or *Tools* → **Distro Picker**).
+3. Select **Alpine Linux (Console)** (`~8 MB`, `512 MB` ext4 image) and press **A**.
+   * Check the live progress screen (step 1/5 → 5/5, MB progress, speed KB/s).
+   * **Resume test:** mid-download, press **B** (or tap *Cancel & Pause*). Confirm
+     the picker shows *"Partial download found (A resumes, X clean retry)"*. Press
+     **A** to resume and verify it finishes without redownloading completed files.
+   * Confirm the completion dialog says *"Alpine Ready for First Boot!"*.
+   * Inspect *Tools → View Last Boot Log → launcher.log* for `distro: Alpine staged & verified`.
+4. Power off, hold **START + POWER** → `linux3ds_enhanced`.
+5. Watch the top screen during first-boot provisioning (~30–60 s):
+   * Verifies `SHA256SUMS` of all staged files and bundled `l3ds-repo`.
+   * Allocates & formats `/linux/alpine/rootfs.img` (512 MiB ext4 — no SD repartitioning).
+   * Runs `apk add --no-network` with Alpine + `linux3ds@local.rsa.pub` RSA signatures.
+   * `switch_root`s directly into Alpine Linux OpenRC!
+6. At the Alpine login prompt (`root`, no password on local console), verify:
+   ```sh
+   cat /etc/alpine-release           # expect 3.25.x
+   uname -a                          # expect Linux 3ds 7.3.7-... armv6l
+   df -h / /mnt/sd                   # / on /dev/loop0 (ext4, ~512M), /mnt/sd on vfat
+   rc-status                         # l3ds-sd, l3ds-osk, l3ds-powerd, l3ds-wifi, l3ds-ssh
+   apk info | grep linux3ds          # linux3ds-base, linux3ds-kernel-modules, linux3ds-osk
+   wifi status                       # wlan0 connected via AR6014
+   apk update && apk upgrade --simulate   # must NOT remove any linux3ds-* package
+   free -m                           # note idle RAM
+   echo "hello-alpine" > /root/persist-test.txt
+   ```
+7. Test `ctr-osk` touch keyboard on the bottom screen and SSH from your PC
+   (`ssh root@<ip>`).
+8. Type **`home`** (cleanly syncs ext4 + SD and reboots to HOME Menu).
+9. Boot `START+POWER` → `linux3ds_enhanced` a **second time** (should skip
+   provisioning and boot straight into Alpine in seconds). Verify
+   `cat /root/persist-test.txt` prints `hello-alpine` and `dmesg | grep -i ext4`
+   shows a clean mount (no recovery needed).
+
+#### 3. Alpine Linux Desktop test (New 3DS / New 2DS XL)
+
+1. Either pick **Alpine Linux (IceWM)** or **Alpine Linux (XFCE)** in the Distro
+   Picker (~125–128 MB HTTPS download, 1024 MB ext4 image — test Clean Retry with
+   **X** if replacing Console), **or** from an already-booted Alpine Console run
+   `apk add linux3ds-desktop icewm xterm netsurf font-dejavu` (or `xfwm4 xfce4-panel xfdesktop xfce4-settings thunar`).
+2. Start the desktop (`desktop icewm` or `desktop xfce`, or set *Start Screen* in
+   the launcher). Check:
+   * 400×240 aspect ratio via `ctr-xbridge`, `ctr-mouse` circle pad pointer,
+     `ctr-osk` keyboard & Pad trackpad, NetSurf window, terminal, `free -m`.
+   * Short press of **POWER** opens the Power dialog (`l3ds-power-dialog`).
+   * **SELECT+START** returns cleanly to console; `bye` shuts down cleanly.
+
+#### 4. Cleanup / Switching back to Minimal
+
+1. Open **linux3ds-enhanced** → *Distro Picker* → select **Minimal (Buildroot)**
+   and press **A** to switch back without deleting your Alpine image, **or**
+   highlight an Alpine option and press **X** (*Remove*) to delete
+   `/linux/alpine/rootfs.img` and reclaim SD space.
+
+---
+
 ### Test steps for v0.4.2 (please do in this order)
 
 Seamless boot is still marked **not working**. v0.4.2 fixes what the v0.4.1
@@ -575,6 +661,14 @@ proxy auth is set), or `/linux/config.txt` (if `ROOT_PASSWORD` is set).**
 
 ## Hardware test checklist (what to send back)
 
+- [ ] **Distro Picker & Alpine Linux:**
+  - [ ] Minimal works offline with WiFi OFF and boots identically to v0.4.2.
+  - [ ] Distro Picker shows SD space / actual SD free / RAM / O3DS-N3DS support / download size.
+  - [ ] Alpine Console HTTPS download + Cancel/Resume + TLS/SHA-256/RSA verification succeeded.
+  - [ ] First-boot ext4 provisioning created `/linux/alpine/rootfs.img` and booted OpenRC Alpine 3.25.
+  - [ ] `apk update && apk upgrade --simulate` keeps all `linux3ds-*` packages intact.
+  - [ ] Persistence across reboot (`home` → `START+POWER`), `ctr-osk`, WiFi, SSH, and `bye` clean unmount.
+  - [ ] (New 3DS) Alpine IceWM / XFCE desktop (`ctr-xbridge`, `ctr-mouse`, `ctr-powerd` dialog) and `free -m`.
 - [ ] Console model and exact Luma3DS version (shown in launcher header).
 - [ ] Did `linux3ds-enhanced.cia` install cleanly in FBI and show the icon + banner?
 - [ ] Did first-run auto-setup succeed?
