@@ -1,6 +1,6 @@
 CC ?= gcc
 CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -I../include
-LDFLAGS := -fsanitize=address,undefined
+LDFLAGS := -fsanitize=address,undefined -lz -lcrypto
 
 CORE_SRCS := \
 	../source/crypto_util.c \
@@ -10,7 +10,9 @@ CORE_SRCS := \
 	../source/settings.c \
 	../source/luma_launch.c \
 	../source/sd_install.c \
-	../source/boot_trace.c
+	../source/boot_trace.c \
+	../source/distro.c \
+	../source/net_dl.c
 
 .PHONY: test clean
 
