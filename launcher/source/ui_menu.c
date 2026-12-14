@@ -35,6 +35,7 @@ static const char *const k_tab_labels[L3DS_TAB_COUNT] = {
 	"WiFi", "Boot", "SSH", "Tools"
 };
 
+#ifdef __3DS__
 static const char *const k_countries[] = {
 	"", "GB", "US", "DE", "FR", "ES", "IT", "NL", "SE", "CA", "AU", "JP"
 };
@@ -49,6 +50,7 @@ static const uint8_t k_manual_secs[] = {
 	L3DS_SEC_WEP_152,
 	L3DS_SEC_OPEN,
 };
+#endif
 
 static uint64_t now_ms(void)
 {
@@ -59,6 +61,7 @@ static uint64_t now_ms(void)
 #endif
 }
 
+#ifdef __3DS__
 static void set_toast(L3dsAppState *app, L3dsColor col, const char *msg)
 {
 	snprintf(app->toast, sizeof(app->toast), "%s", msg);
@@ -71,6 +74,7 @@ static bool file_exists(const char *path)
 	struct stat st;
 	return stat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
+#endif
 
 static int tab_item_count(L3dsMenuTab tab)
 {
@@ -403,7 +407,7 @@ static void draw_top_wifi_panel(const L3dsAppState *app, L3dsSurface *top)
 		ui_fill_round_rect(top, 18, ry, 364, 27, 4,
 				   active ? COL_CARD_ALT : COL_BG_TOP,
 				   active ? COL_SKY : COL_BORDER);
-		char num[12];
+		char num[16];
 		snprintf(num, sizeof(num), "S%d", i + 1);
 		ui_draw_text(top, 26, ry + 7, L3DS_FONT_MD,
 			     sl->valid ? COL_EMERALD_LT : COL_TEXT_MUTED, num);

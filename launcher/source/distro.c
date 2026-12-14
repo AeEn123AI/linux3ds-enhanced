@@ -61,9 +61,9 @@ static const L3dsDistroInfo k_distros[L3DS_DISTRO_COUNT] = {
 		.hw_support = "Old 3DS & New 3DS",
 		.ram_req = "128 MB+ (~15 MB idle)",
 		.sd_req_label = "~580 MB (512 MB ext4)",
-		.dl_req_label = "~9 MB (HTTPS)",
+		.dl_req_label = "~8 MB (HTTPS)",
 		.img_mb = 512,
-		.est_dl_mb = 12,
+		.est_dl_mb = 10,
 		.needs_network = true,
 		.needs_community_repo = false,
 		.n3ds_only_desktop = false,
@@ -80,7 +80,7 @@ static const L3dsDistroInfo k_distros[L3DS_DISTRO_COUNT] = {
 		.sd_req_label = "~1.2 GB (1024 MB ext4)",
 		.dl_req_label = "~125 MB (HTTPS)",
 		.img_mb = 1024,
-		.est_dl_mb = 135,
+		.est_dl_mb = 130,
 		.needs_network = true,
 		.needs_community_repo = true,
 		.n3ds_only_desktop = true,
@@ -95,9 +95,9 @@ static const L3dsDistroInfo k_distros[L3DS_DISTRO_COUNT] = {
 		.hw_support = "New 3DS / New 2DS only",
 		.ram_req = "256 MB (~39 MB idle)",
 		.sd_req_label = "~1.2 GB (1024 MB ext4)",
-		.dl_req_label = "~130 MB (HTTPS)",
+		.dl_req_label = "~128 MB (HTTPS)",
 		.img_mb = 1024,
-		.est_dl_mb = 145,
+		.est_dl_mb = 135,
 		.needs_network = true,
 		.needs_community_repo = true,
 		.n3ds_only_desktop = true,
@@ -1212,15 +1212,11 @@ static size_t strip_ver_op(const char *tok, size_t len)
 	return len;
 }
 
-static int apkdb_add_provider(ApkDb *db, const char *sym, size_t slen, int32_t pkg_idx)
+static int apkdb_add_provider_off(ApkDb *db, uint32_t koff, const char *sym, size_t slen, int32_t pkg_idx)
 {
 	if (slen == 0)
 		return 0;
 	uint32_t h = fnv1a_str(sym, slen) & (uint32_t)db->ht_mask;
-	/* Store symbol in arena */
-	uint32_t koff = arena_put(&db->arena, sym, slen);
-	if (koff == UINT32_MAX)
-		return -1;
 	if (db->pnode_cnt >= db->pnode_cap) {
 		size_t ncap = db->pnode_cap ? db->pnode_cap * 2u : 32768u;
 		ProvNode *np = (ProvNode *)realloc(db->pnodes, ncap * sizeof(ProvNode));
@@ -1236,6 +1232,16 @@ static int apkdb_add_provider(ApkDb *db, const char *sym, size_t slen, int32_t p
 	return 0;
 }
 
+static int apkdb_add_provider(ApkDb *db, const char *sym, size_t slen, int32_t pkg_idx)
+{
+	if (slen == 0)
+		return 0;
+	uint32_t koff = arena_put(&db->arena, sym, slen);
+	if (koff == UINT32_MAX)
+		return -1;
+	return apkdb_add_provider_off(db, koff, db->arena.data + koff, slen, pkg_idx);
+}
+
 static int apkdb_add_pkg(ApkDb *db, const IdxPkg *p)
 {
 	if (db->pkg_cnt >= db->pkg_cap) {
@@ -1248,9 +1254,9 @@ static int apkdb_add_pkg(ApkDb *db, const IdxPkg *p)
 	int32_t idx = (int32_t)db->pkg_cnt++;
 	db->pkgs[idx] = *p;
 
-	/* Register exact package name as provider */
+	/* Register exact package name using its existing arena offset (no realloc hazard) */
 	const char *pname = db->arena.data + p->name_off;
-	if (apkdb_add_provider(db, pname, strlen(pname), idx) != 0)
+	if (apkdb_add_provider_off(db, p->name_off, pname, strlen(pname), idx) != 0)
 		return -1;
 
 	/* Register every token in `p:` (provides) */

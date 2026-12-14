@@ -14,6 +14,10 @@ echo "::group::launcher core (ASan/UBSan)"
 make -C launcher/tests clean test
 echo "::endgroup::"
 
+echo "::group::Alpine APK repo, ext4 image & TLS safety gate"
+python3 test/test_apk_and_ext4.py -v
+echo "::endgroup::"
+
 echo "::group::ctr-osk / ctr-mouse (ASan/UBSan)"
 make -C tools/ctr-osk clean test
 make -C tools/ctr-osk clean

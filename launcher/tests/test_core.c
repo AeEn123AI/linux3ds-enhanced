@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "boot_trace.h"
 #include "crypto_util.h"
+#include "distro.h"
 #include "dtb_patch.h"
 #include "luma_launch.h"
+#include "net_dl.h"
 #include "nwm_fw.h"
 #include "sd_install.h"
 #include "settings.h"
+#include "ui.h"
 #include "wifi_cfg.h"
 
 #include <assert.h>
@@ -790,6 +793,563 @@ static void test_nwm_read_all_strategy(void)
 	free(src);
 }
 
+static void test_distro_urls_and_yaml(void)
+{
+	/* Catalog invariants */
+	for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
+		const L3dsDistroInfo *di = l3ds_distro_info((L3dsDistroId)i);
+		assert(di->id == (L3dsDistroId)i);
+		assert(di->img_mb <= L3DS_ALPINE_MAX_IMG_MB);
+		assert(l3ds_distro_parse(di->ini_key) == (L3dsDistroId)i);
+		assert(di->name[0] && di->hw_support[0] && di->ram_req[0] &&
+		       di->sd_req_label[0] && di->dl_req_label[0]);
+	}
+	assert(!l3ds_distro_info(L3DS_DISTRO_MINIMAL)->needs_network);
+	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE_CONSOLE));
+	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE_ICEWM));
+	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE_XFCE));
+	assert(!l3ds_distro_is_alpine(L3DS_DISTRO_MINIMAL));
+
+	/* Settings INI + config.txt roundtrip */
+	char dir[128];
+	make_tmpdir(dir);
+	char ini[256], cfg[256];
+	snprintf(ini, sizeof(ini), "%s/launcher.ini", dir);
+	snprintf(cfg, sizeof(cfg), "%s/config.txt", dir);
+	L3dsSettings s, r;
+	l3ds_settings_defaults(&s);
+	s.distro = L3DS_DISTRO_ALPINE_XFCE;
+	assert(l3ds_settings_save_ini(&s, ini) == 0);
+	l3ds_settings_defaults(&r);
+	assert(l3ds_settings_load(&r, ini, NULL) == 0);
+	assert(r.distro == L3DS_DISTRO_ALPINE_XFCE);
+	assert(l3ds_settings_export_config_txt(&s, NULL, cfg) == 0);
+	char *ctxt = read_str(cfg);
+	assert(strstr(ctxt, "DISTRO=alpine\n") != NULL);
+	assert(strstr(ctxt, "ALPINE_PROFILE=xfce\n") != NULL);
+	assert(strstr(ctxt, "ALPINE_IMG=alpine/rootfs.img\n") != NULL);
+	free(ctxt);
+	/* Loading from config.txt alone also recovers Alpine + profile */
+	l3ds_settings_defaults(&r);
+	assert(l3ds_settings_load(&r, NULL, cfg) == 0);
+	assert(r.distro == L3DS_DISTRO_ALPINE_XFCE);
+
+	/* Strict HTTPS URL / mirror / branch / filename validation */
+	assert(l3ds_distro_mirror_valid("https://dl-cdn.alpinelinux.org/alpine"));
+	assert(!l3ds_distro_mirror_valid("http://dl-cdn.alpinelinux.org/alpine"));
+	assert(!l3ds_distro_mirror_valid("https://example.com/../etc"));
+	assert(!l3ds_distro_mirror_valid("https://example.com/a b"));
+	assert(!l3ds_distro_mirror_valid("file:///etc/passwd"));
+	assert(l3ds_distro_branch_valid("v3.25"));
+	assert(!l3ds_distro_branch_valid("../v3.25"));
+	assert(!l3ds_distro_branch_valid("edge"));
+	assert(!l3ds_distro_branch_valid("v3"));
+	assert(l3ds_distro_filename_safe("alpine-minirootfs-3.25.0-armhf.tar.gz"));
+	assert(!l3ds_distro_filename_safe("../evil.tar.gz"));
+	assert(!l3ds_distro_filename_safe("/etc/passwd"));
+	assert(!l3ds_distro_filename_safe(".hidden"));
+
+	char url[256];
+	assert(l3ds_distro_url_releases("https://dl-cdn.alpinelinux.org/alpine/", "v3.25",
+					url, sizeof(url)) == 0);
+	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/armhf/latest-releases.yaml") == 0);
+	assert(l3ds_distro_url_minirootfs("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+					  "alpine-minirootfs-3.25.0-armhf.tar.gz", url, sizeof(url)) == 0);
+	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/armhf/alpine-minirootfs-3.25.0-armhf.tar.gz") == 0);
+	assert(l3ds_distro_url_minirootfs("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+					  "../evil.tar.gz", url, sizeof(url)) != 0);
+	assert(l3ds_distro_url_apkindex("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+					"main", url, sizeof(url)) == 0);
+	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/armhf/APKINDEX.tar.gz") == 0);
+	assert(l3ds_distro_url_apkindex("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+					"testing", url, sizeof(url)) != 0);
+	assert(l3ds_distro_url_apk("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+				   "community", "xfwm4", "4.20.0-r1", url, sizeof(url)) == 0);
+	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/community/armhf/xfwm4-4.20.0-r1.apk") == 0);
+
+	/* latest-releases.yaml parsing */
+	const char *yaml =
+		"---\n"
+		"-\n"
+		"  title: \"Raspberry Pi\"\n"
+		"  desc: |\n"
+		"    First gen Pis.\n"
+		"  branch: v3.25\n"
+		"  arch: armhf\n"
+		"  version: 3.25.0\n"
+		"  flavor: alpine-rpi\n"
+		"  file: alpine-rpi-3.25.0-armhf.tar.gz\n"
+		"  size: 70532338\n"
+		"  sha256: bde4a790f87f6aa49a0c80d3c7dc015f60b20aa439a3f51422e303926fcc2a37\n"
+		"-\n"
+		"  title: \"Mini root filesystem\"\n"
+		"  desc: |\n"
+		"    Minimal root filesystem.\n"
+		"  branch: v3.25\n"
+		"  arch: armhf\n"
+		"  version: 3.25.0\n"
+		"  flavor: alpine-minirootfs\n"
+		"  file: alpine-minirootfs-3.25.0-armhf.tar.gz\n"
+		"  size: 3453337\n"
+		"  sha256: 9660D96882B489D5BB748BAED1375ACC57A24802F73C90315C87CCE20470FCA3\n";
+	L3dsAlpineRelease rel;
+	char err[128] = {0};
+	assert(l3ds_alpine_parse_releases_yaml(yaml, strlen(yaml), &rel, err, sizeof(err)) == 0);
+	assert(strcmp(rel.version, "3.25.0") == 0);
+	assert(strcmp(rel.file, "alpine-minirootfs-3.25.0-armhf.tar.gz") == 0);
+	assert(rel.size == 3453337ULL);
+	assert(strcmp(rel.sha256, "9660d96882b489d5bb748baed1375acc57a24802f73c90315c87cce20470fca3") == 0);
+
+	/* Reject YAML with traversal filename or bad sha256 */
+	const char *bad_yaml =
+		"-\n"
+		"  arch: armhf\n"
+		"  flavor: alpine-minirootfs\n"
+		"  file: ../alpine-minirootfs-3.25.0-armhf.tar.gz\n"
+		"  size: 3453337\n"
+		"  sha256: 9660d96882b489d5bb748baed1375acc57a24802f73c90315c87cce20470fca3\n";
+	assert(l3ds_alpine_parse_releases_yaml(bad_yaml, strlen(bad_yaml), &rel, err, sizeof(err)) != 0);
+
+	unlink(ini); unlink(cfg); rmdir(dir);
+}
+
+static void test_distro_space_math(void)
+{
+	const uint64_t MiB = 1024ULL * 1024ULL;
+	uint64_t need = 0;
+
+	/* 512 MiB img + 10 MiB dl + 64 MiB headroom = 586 MiB */
+	assert(l3ds_distro_calc_space(586ULL * MiB, 512u, 10ULL * MiB, 0, &need));
+	assert(need == 586ULL * MiB);
+	assert(!l3ds_distro_calc_space(586ULL * MiB - 1ULL, 512u, 10ULL * MiB, 0, &need));
+
+	/* Existing 512 MiB image credit reduces net requirement to 74 MiB */
+	assert(l3ds_distro_calc_space(74ULL * MiB, 512u, 10ULL * MiB, 512ULL * MiB, &need));
+	assert(need == 74ULL * MiB);
+	assert(!l3ds_distro_calc_space(73ULL * MiB, 512u, 10ULL * MiB, 512ULL * MiB, &need));
+
+	/* FAT32 4 GiB safety cap: > 3584 MiB always rejected */
+	assert(!l3ds_distro_calc_space(64ULL * 1024ULL * MiB, 4096u, 0, 0, &need));
+
+	/* Live statvfs on /tmp */
+	uint64_t fb = 0, tb = 0;
+	assert(l3ds_sd_stat_space("/tmp", &fb, &tb) == 0);
+	assert(tb > 0);
+}
+
+/* Mock HTTP transport for testing resume (206), 200-restart, 416, sha256 retry & cancel */
+typedef struct {
+	const uint8_t *payload;
+	size_t payload_len;
+	int mode;      /* 0=normal/206, 1=ignore Range (200), 2=416 on resume, 3=cancel mid-way, 4=bad payload */
+	int calls;
+	uint64_t last_resume_from;
+} MockHttpCtx;
+
+static int mock_http_fetch(const char *url, const char *ca_bundle_path,
+			   const char *part_path, uint64_t resume_from,
+			   L3dsDlProgressCb prog_cb, L3dsDlProgress *prog_state,
+			   void *prog_ud, L3dsHttpResult *res, void *ud)
+{
+	(void)url; (void)ca_bundle_path; (void)prog_cb; (void)prog_state; (void)prog_ud;
+	MockHttpCtx *m = (MockHttpCtx *)ud;
+	m->calls++;
+	m->last_resume_from = resume_from;
+	memset(res, 0, sizeof(*res));
+
+	if (m->mode == 2 && resume_from > 0) {
+		res->http_status = 416;
+		snprintf(res->error, sizeof(res->error), "HTTP 416");
+		return -1;
+	}
+	if (m->mode == 3) {
+		/* Write first half then report cancelled */
+		size_t half = m->payload_len / 2u;
+		FILE *f = fopen(part_path, "wb");
+		assert(f != NULL);
+		fwrite(m->payload, 1, half, f);
+		fclose(f);
+		res->cancelled = true;
+		res->bytes_received = half;
+		return 1;
+	}
+	if (m->mode == 4) {
+		/* Corrupt payload on every call */
+		FILE *f = fopen(part_path, "wb");
+		assert(f != NULL);
+		for (size_t i = 0; i < m->payload_len; i++)
+			fputc(m->payload[i] ^ 0xFF, f);
+		fclose(f);
+		res->http_status = 200;
+		res->bytes_received = m->payload_len;
+		return 0;
+	}
+	if (m->mode == 0 && resume_from > 0 && resume_from < m->payload_len) {
+		FILE *f = fopen(part_path, "ab");
+		assert(f != NULL);
+		size_t rem = m->payload_len - (size_t)resume_from;
+		assert(fwrite(m->payload + resume_from, 1, rem, f) == rem);
+		fclose(f);
+		res->http_status = 206;
+		res->bytes_received = rem;
+		return 0;
+	}
+	/* Full 200 write */
+	FILE *f = fopen(part_path, "wb");
+	assert(f != NULL);
+	assert(fwrite(m->payload, 1, m->payload_len, f) == m->payload_len);
+	fclose(f);
+	res->http_status = 200;
+	res->bytes_received = m->payload_len;
+	return 0;
+}
+
+static void test_downloader_resume_retry_and_sha256(void)
+{
+	char dir[128];
+	make_tmpdir(dir);
+	char ca[256], dst[256], part[280], err[192] = {0};
+	snprintf(ca, sizeof(ca), "%s/cacert.pem", dir);
+	write_str(ca, "-----BEGIN CERTIFICATE-----\nDUMMY\n-----END CERTIFICATE-----\n");
+
+	uint8_t payload[8192];
+	for (size_t i = 0; i < sizeof(payload); i++)
+		payload[i] = (uint8_t)((i * 73u + 19u) & 0xFFu);
+	uint8_t dig[32];
+	char exp_sha[65], got_sha[65];
+	l3ds_sha256(payload, sizeof(payload), dig);
+	l3ds_hex_encode(dig, 32, exp_sha);
+
+	MockHttpCtx m = { payload, sizeof(payload), 0, 0, 0 };
+	L3dsNetTransport tr = { mock_http_fetch, &m };
+
+	/* 1. Reject http:// and missing CA bundle without calling transport */
+	snprintf(dst, sizeof(dst), "%s/f1.bin", dir);
+	assert(l3ds_dl_file_with_transport(&tr, "http://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, NULL, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_ERR);
+	assert(m.calls == 0);
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", "/tmp/does-not-exist-ca.pem",
+					   dst, sizeof(payload), exp_sha, NULL, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_ERR);
+	assert(m.calls == 0);
+
+	/* 2. Cancel mid-transfer preserves .part, then next call resumes via HTTP 206 */
+	m.mode = 3;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_CANCELLED);
+	snprintf(part, sizeof(part), "%s.part", dst);
+	struct stat st;
+	assert(stat(part, &st) == 0 && (size_t)st.st_size == sizeof(payload) / 2u);
+
+	m.mode = 0; m.calls = 0;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_OK);
+	assert(m.calls == 1 && m.last_resume_from == sizeof(payload) / 2u);
+	assert(strcmp(got_sha, exp_sha) == 0);
+	assert(stat(part, &st) != 0 && stat(dst, &st) == 0);
+
+	/* 3. Already-verified file skips download completely (0 calls) */
+	m.calls = 0;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_OK);
+	assert(m.calls == 0);
+
+	/* 4. Corrupted .part fails SHA-256 on resume, then auto-retries cleanly from byte 0 */
+	unlink(dst);
+	uint8_t bad_prefix[1024];
+	memset(bad_prefix, 0xAA, sizeof(bad_prefix));
+	assert(l3ds_write_file_atomic(part, bad_prefix, sizeof(bad_prefix), NULL, 0) == 0);
+	m.mode = 0; m.calls = 0;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_OK);
+	assert(m.calls == 2 && m.last_resume_from == 0 && strcmp(got_sha, exp_sha) == 0);
+
+	/* 5. HTTP 416 on stale .part triggers clean retry from 0 */
+	unlink(dst);
+	assert(l3ds_write_file_atomic(part, payload, 512, NULL, 0) == 0);
+	m.mode = 2; m.calls = 0;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_OK);
+	assert(m.calls == 2 && m.last_resume_from == 0);
+
+	/* 6. Server ignoring Range (HTTP 200) cleanly truncates & succeeds */
+	unlink(dst);
+	assert(l3ds_write_file_atomic(part, payload, 512, NULL, 0) == 0);
+	m.mode = 1; m.calls = 0;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_OK);
+	assert(m.calls == 1 && strcmp(got_sha, exp_sha) == 0);
+
+	/* 7. Persistent SHA-256 mismatch fails closed and leaves no dst or .part */
+	unlink(dst);
+	m.mode = 4; m.calls = 0;
+	assert(l3ds_dl_file_with_transport(&tr, "https://example.com/a", ca, dst,
+					   sizeof(payload), exp_sha, got_sha, NULL, NULL, NULL,
+					   err, sizeof(err)) == L3DS_DL_ERR);
+	assert(stat(dst, &st) != 0 && stat(part, &st) != 0);
+
+	unlink(ca); rmdir(dir);
+}
+
+/* Mock file-serving HTTPS transport for full l3ds_alpine_download() integration test */
+typedef struct {
+	const char *srv_root;
+	int requests;
+	int cancel_after; /* >0: return cancelled after N requests */
+} MockMirrorCtx;
+
+static int mock_mirror_fetch(const char *url, const char *ca_bundle_path,
+			     const char *part_path, uint64_t resume_from,
+			     L3dsDlProgressCb prog_cb, L3dsDlProgress *prog_state,
+			     void *prog_ud, L3dsHttpResult *res, void *ud)
+{
+	(void)ca_bundle_path; (void)prog_cb; (void)prog_state; (void)prog_ud;
+	MockMirrorCtx *mm = (MockMirrorCtx *)ud;
+	memset(res, 0, sizeof(*res));
+	mm->requests++;
+	if (mm->cancel_after > 0 && mm->requests >= mm->cancel_after) {
+		res->cancelled = true;
+		return 1;
+	}
+	/* Map https://mock.local/alpine/<rel> -> <srv_root>/<rel> */
+	const char *pfx = "https://mock.local/alpine/";
+	if (strncmp(url, pfx, strlen(pfx)) != 0) {
+		res->http_status = 404;
+		return -1;
+	}
+	char src[512];
+	snprintf(src, sizeof(src), "%s/%s", mm->srv_root, url + strlen(pfx));
+	FILE *in = fopen(src, "rb");
+	if (!in) {
+		res->http_status = 404;
+		snprintf(res->error, sizeof(res->error), "404 %.180s", src);
+		return -1;
+	}
+	fseek(in, 0, SEEK_END);
+	long sz = ftell(in);
+	if (resume_from > 0 && resume_from < (uint64_t)sz) {
+		fseek(in, (long)resume_from, SEEK_SET);
+		res->http_status = 206;
+	} else {
+		fseek(in, 0, SEEK_SET);
+		resume_from = 0;
+		res->http_status = 200;
+	}
+	FILE *out = fopen(part_path, resume_from > 0 ? "ab" : "wb");
+	assert(out != NULL);
+	uint8_t buf[4096];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof(buf), in)) > 0) {
+		assert(fwrite(buf, 1, n, out) == n);
+		res->bytes_received += n;
+	}
+	fclose(out);
+	fclose(in);
+	return 0;
+}
+
+static void test_apk_sig_verify_solver_and_alpine_download(void)
+{
+	char dir[128];
+	make_tmpdir(dir);
+
+	/* Build a real signed Alpine-format mirror using scripts/build-apk-repo.py */
+	char cmd[4096];
+	int rc = snprintf(
+		cmd, sizeof(cmd),
+		"python3 - '%s' <<'PY'\n"
+		"import hashlib, json, os, subprocess, sys, tarfile, io\n"
+		"d = sys.argv[1]\n"
+		"srv = os.path.join(d, 'srv')\n"
+		"os.makedirs(os.path.join(srv, 'v3.25/releases/armhf'), exist_ok=True)\n"
+		"os.makedirs(os.path.join(d, 'keys'), exist_ok=True)\n"
+		"os.makedirs(os.path.join(d, 'sd/linux'), exist_ok=True)\n"
+		"# Create minirootfs.tar.gz (~600 KB) containing lib/apk/db/installed\n"
+		"mini_path = os.path.join(srv, 'v3.25/releases/armhf/alpine-minirootfs-3.25.0-armhf.tar.gz')\n"
+		"with tarfile.open(mini_path, 'w:gz') as tf:\n"
+		"    inst = b'P:busybox\\nV:1.38.0-r9\\n\\nP:musl\\nV:1.2.6-r7\\n\\n'\n"
+		"    ti = tarfile.TarInfo('lib/apk/db/installed'); ti.size = len(inst)\n"
+		"    tf.addfile(ti, io.BytesIO(inst))\n"
+		"    pad = os.urandom(600000)\n"
+		"    ti2 = tarfile.TarInfo('usr/share/pad.bin'); ti2.size = len(pad)\n"
+		"    tf.addfile(ti2, io.BytesIO(pad))\n"
+		"msha = hashlib.sha256(open(mini_path, 'rb').read()).hexdigest()\n"
+		"msz = os.path.getsize(mini_path)\n"
+		"open(os.path.join(srv, 'v3.25/releases/armhf/latest-releases.yaml'), 'w').write(\n"
+		"    f'---\\n-\\n  arch: armhf\\n  version: 3.25.0\\n  flavor: alpine-minirootfs\\n'"
+		"    f'  file: alpine-minirootfs-3.25.0-armhf.tar.gz\\n  size: {msz}\\n  sha256: {msha}\\n')\n"
+		"# Build signed main repo with all Console root pkgs + a transitive virtual so: dep\n"
+		"specs = []\n"
+		"pkgs = [\n"
+		"    ('musl', '1.2.6-r7', [], ['so:libc.musl-armhf.so.1=1']),\n"
+		"    ('busybox', '1.38.0-r9', ['so:libc.musl-armhf.so.1'], []),\n"
+		"    ('libnl3', '3.11.0-r0', ['so:libc.musl-armhf.so.1'], ['so:libnl-3.so.200=3']),\n"
+		"    ('openrc', '0.64.3-r1', ['so:libc.musl-armhf.so.1'], []),\n"
+		"    ('busybox-openrc', '1.38.0-r9', ['openrc'], []),\n"
+		"    ('wpa_supplicant', '2.12.2-r0', ['so:libnl-3.so.200'], []),\n"
+		"    ('iw', '6.17-r0', ['so:libnl-3.so.200'], []),\n"
+		"    ('wireless-regdb', '2025.10.07-r0', [], []),\n"
+		"    ('dropbear', '2026.94-r0', ['so:libc.musl-armhf.so.1'], []),\n"
+		"    ('dropbear-openrc', '2026.94-r0', ['dropbear', 'openrc'], []),\n"
+		"    ('ca-certificates', '20261020-r0', [], []),\n"
+		"    ('e2fsprogs', '1.47.4-r0', ['so:libc.musl-armhf.so.1'], []),\n"
+		"]\n"
+		"for name, ver, deps, provs in pkgs:\n"
+		"    r = os.path.join(d, 'roots', name)\n"
+		"    os.makedirs(os.path.join(r, 'usr/bin'), exist_ok=True)\n"
+		"    open(os.path.join(r, 'usr/bin', name), 'wb').write(f'bin-{name}\\n'.encode())\n"
+		"    specs.append({'pkgname': name, 'pkgver': ver, 'pkgdesc': name,\n"
+		"                  'depends': deps, 'provides': provs, 'root': r})\n"
+		"mjson = os.path.join(d, 'manifest.json')\n"
+		"json.dump(specs, open(mjson, 'w'))\n"
+		"subprocess.run(['python3', '../../scripts/build-apk-repo.py',\n"
+		"                '--manifest', mjson, '--out', os.path.join(srv, 'v3.25/main')], check=True)\n"
+		"# Copy generated public key into keys_dir\n"
+		"import shutil\n"
+		"shutil.copy(os.path.join(srv, 'v3.25/main/linux3ds@local.rsa.pub'),\n"
+		"            os.path.join(d, 'keys/linux3ds@local.rsa.pub'))\n"
+		"PY",
+		dir);
+	assert(rc > 0 && (size_t)rc < sizeof(cmd));
+	assert(system(cmd) == 0);
+
+	char keys_dir[256], ca[256], sd_root[256], linux_dir[256], srv_root[256], err[220] = {0};
+	snprintf(keys_dir, sizeof(keys_dir), "%s/keys", dir);
+	snprintf(ca, sizeof(ca), "%s/cacert.pem", dir);
+	snprintf(sd_root, sizeof(sd_root), "%s/sd", dir);
+	snprintf(linux_dir, sizeof(linux_dir), "%s/sd/linux", dir);
+	snprintf(srv_root, sizeof(srv_root), "%s/srv", dir);
+	write_str(ca, "-----BEGIN CERTIFICATE-----\nDUMMY\n-----END CERTIFICATE-----\n");
+
+	/* 1. Verify signed APKINDEX.tar.gz passes, and tampered copy fails */
+	char idx_path[320], bad_idx[320];
+	snprintf(idx_path, sizeof(idx_path), "%s/v3.25/main/armhf/APKINDEX.tar.gz", srv_root);
+	snprintf(bad_idx, sizeof(bad_idx), "%s/bad-index.tar.gz", dir);
+	assert(l3ds_apk_verify_index_file(idx_path, keys_dir, err, sizeof(err)) == 0);
+	{
+		FILE *f = fopen(idx_path, "rb");
+		fseek(f, 0, SEEK_END);
+		long sz = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		uint8_t *b = malloc((size_t)sz);
+		assert(fread(b, 1, (size_t)sz, f) == (size_t)sz);
+		fclose(f);
+		b[sz - 5] ^= 0x01; /* flip 1 bit in stream 1 */
+		assert(l3ds_write_file_atomic(bad_idx, b, (size_t)sz, NULL, 0) == 0);
+		free(b);
+	}
+	assert(l3ds_apk_verify_index_file(bad_idx, keys_dir, err, sizeof(err)) != 0);
+
+	/* 2. Verify signed .apk passes, and tampered payload or wrong Q1 fails */
+	char iw_path[320], bad_iw[320], iw_sha[65];
+	snprintf(iw_path, sizeof(iw_path), "%s/v3.25/main/armhf/iw-6.17-r0.apk", srv_root);
+	snprintf(bad_iw, sizeof(bad_iw), "%s/bad-iw.apk", dir);
+	assert(l3ds_apk_verify_pkg_file(iw_path, keys_dir, NULL, iw_sha, err, sizeof(err)) == 0);
+	assert(strlen(iw_sha) == 64);
+	assert(l3ds_apk_verify_pkg_file(iw_path, keys_dir, "Q1AAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+					NULL, err, sizeof(err)) != 0);
+	{
+		FILE *f = fopen(iw_path, "rb");
+		fseek(f, 0, SEEK_END);
+		long sz = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		uint8_t *b = malloc((size_t)sz);
+		assert(fread(b, 1, (size_t)sz, f) == (size_t)sz);
+		fclose(f);
+		b[sz - 1] ^= 0x01; /* tamper Stream 2 datahash */
+		assert(l3ds_write_file_atomic(bad_iw, b, (size_t)sz, NULL, 0) == 0);
+		free(b);
+	}
+	assert(l3ds_apk_verify_pkg_file(bad_iw, keys_dir, NULL, NULL, err, sizeof(err)) != 0);
+
+	/* 3. Dependency solver: resolves 9 roots + transitive libnl3, excludes busybox & musl */
+	char mini_path[360];
+	snprintf(mini_path, sizeof(mini_path),
+		 "%s/v3.25/releases/armhf/alpine-minirootfs-3.25.0-armhf.tar.gz", srv_root);
+	L3dsApkPlan plan;
+	assert(l3ds_alpine_solve_deps(idx_path, NULL, mini_path,
+				      L3DS_DISTRO_ALPINE_CONSOLE, &plan, err, sizeof(err)) == 0);
+	assert(plan.count == 10); /* 9 roots + transitive libnl3; musl & busybox excluded */
+	bool saw_libnl3 = false, saw_musl = false;
+	for (size_t i = 0; i < plan.count; i++) {
+		if (strcmp(plan.items[i].name, "libnl3") == 0) saw_libnl3 = true;
+		if (strcmp(plan.items[i].name, "musl") == 0) saw_musl = true;
+	}
+	assert(saw_libnl3 && !saw_musl);
+	l3ds_apk_plan_free(&plan);
+
+	/* 4. Full l3ds_alpine_download(): cancel mid-way, verify partial status, then resume! */
+	MockMirrorCtx mm = { srv_root, 0, 6 }; /* cancel partway through packages */
+	L3dsNetTransport tr = { mock_mirror_fetch, &mm };
+	L3dsDlStatus dlrc = l3ds_alpine_download(&tr, sd_root, linux_dir, ca, keys_dir,
+						 L3DS_DISTRO_ALPINE_CONSOLE,
+						 "https://mock.local/alpine", "v3.25",
+						 false, NULL, NULL, err, sizeof(err));
+	if (dlrc != L3DS_DL_CANCELLED)
+		fprintf(stderr, "alpine dl cancel test failed (rc=%d): %s\n", (int)dlrc, err);
+	assert(dlrc == L3DS_DL_CANCELLED);
+	L3dsAlpineStatus ast;
+	l3ds_alpine_probe_status(linux_dir, &ast);
+	assert(!ast.img_installed && !ast.stage_ready && ast.stage_partial);
+
+	/* Resume: completes remaining packages without re-downloading already-verified ones */
+	mm.cancel_after = 0;
+	mm.requests = 0;
+	assert(l3ds_alpine_download(&tr, sd_root, linux_dir, ca, keys_dir,
+				    L3DS_DISTRO_ALPINE_CONSOLE,
+				    "https://mock.local/alpine", "v3.25",
+				    false, NULL, NULL, err, sizeof(err)) == L3DS_DL_OK);
+	/* latest-releases.yaml (1) + remaining packages (< 13 total requests!) */
+	assert(mm.requests < 13);
+	l3ds_alpine_probe_status(linux_dir, &ast);
+	assert(ast.stage_ready && strcmp(ast.staged_profile, "console") == 0);
+
+	/* Verify SHA256SUMS written by launcher passes real sha256sum -c! */
+	snprintf(cmd, sizeof(cmd), "cd '%s/alpine/stage' && sha256sum -c SHA256SUMS >/dev/null", linux_dir);
+	assert(system(cmd) == 0);
+
+	/* Cleanup temp tree */
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", dir);
+	assert(system(cmd) == 0);
+}
+
+static void test_distro_picker_render(void)
+{
+	L3dsAppState app;
+	memset(&app, 0, sizeof(app));
+	l3ds_settings_defaults(&app.settings);
+	snprintf(app.model_name, sizeof(app.model_name), "N3DS XL");
+	app.is_new3ds = true;
+	app.sd_free_bytes = 4ULL * 1024ULL * 1024ULL * 1024ULL;
+
+	uint8_t *top_fb = calloc(L3DS_TOP_W * L3DS_SCR_H * 3, 1);
+	uint8_t *bot_fb = calloc(L3DS_BOT_W * L3DS_SCR_H * 3, 1);
+	assert(top_fb && bot_fb);
+	L3dsSurface top = { top_fb, L3DS_TOP_W, L3DS_SCR_H };
+	L3dsSurface bot = { bot_fb, L3DS_BOT_W, L3DS_SCR_H };
+
+	for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
+		l3ds_ui_render_distro_picker(&app, i, true, &top, &bot);
+		l3ds_ui_render_distro_picker(&app, i, false, &top, &bot);
+	}
+	app.is_new3ds = false;
+	app.sd_free_bytes = 128ULL * 1024ULL * 1024ULL;
+	app.alpine.stage_partial = true;
+	l3ds_ui_render_distro_picker(&app, L3DS_DISTRO_ALPINE_XFCE, false, &top, &bot);
+	l3ds_ui_render_main(&app, L3DS_TAB_BOOT, 0, 0, &top, &bot);
+	l3ds_ui_render_main(&app, L3DS_TAB_TOOLS, 0, 0, &top, &bot);
+
+	free(top_fb);
+	free(bot_fb);
+}
+
 int main(void)
 {
 	printf("Running linux3ds-enhanced launcher host unit tests...\n");
@@ -805,6 +1365,11 @@ int main(void)
 	RUN_TEST(test_sd_install_settings_and_uninstall);
 	RUN_TEST(test_boot_trace_roundtrip);
 	RUN_TEST(test_ui_modes);
+	RUN_TEST(test_distro_urls_and_yaml);
+	RUN_TEST(test_distro_space_math);
+	RUN_TEST(test_downloader_resume_retry_and_sha256);
+	RUN_TEST(test_apk_sig_verify_solver_and_alpine_download);
+	RUN_TEST(test_distro_picker_render);
 	printf("All %d launcher core test suites PASSED.\n", g_pass);
 	return 0;
 }

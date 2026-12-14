@@ -12,7 +12,9 @@ CORE_SRCS := \
 	../source/sd_install.c \
 	../source/boot_trace.c \
 	../source/distro.c \
-	../source/net_dl.c
+	../source/net_dl.c \
+	../source/ui_draw.c \
+	../source/ui_menu.c
 
 .PHONY: test clean
 
