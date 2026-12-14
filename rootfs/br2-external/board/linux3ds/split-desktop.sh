@@ -91,6 +91,7 @@ needs() { # root from
 		for d in lib usr/lib; do
 			[ -e "$2/$d/$lib" ] && echo "$d/$lib" && continue 2
 		done
+		true
 	done
 }
 pull() { # root from: move the needed libs (and their real files) to root
