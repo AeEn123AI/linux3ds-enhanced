@@ -9,7 +9,7 @@ from the user's own console at runtime, see [HW_TEST.md](HW_TEST.md)).
 
 | workflow | trigger | what it does | time |
 |---|---|---|---|
-| [`ci.yml`](../.github/workflows/ci.yml) | push to `main` / `seamless`, every PR, manual | host unit tests; NAND safety gates (`scripts/check-safety.sh`) on the ARM9 loader, arm9linuxfw, AGB wrappers, SD template, kernel `.config` + DTBs, launcher ELF/source/RSF | ~15 min (kernel job 13.5 min cold) |
+| [`ci.yml`](../.github/workflows/ci.yml) | push to `main` / `seamless`, every PR, manual | host unit tests; NAND safety gates (`scripts/check-safety.sh`) on the ARM9 loader, arm9linuxfw, AGB wrappers, SD template, kernel `.config` + DTBs, launcher ELF/source/RSF; the 3D HOME Menu banner (`launcher/assets/banner.cgfx` rebuilt from source with pinned pycgfx and compared byte for byte, then validated by `cgfx_check.py`) | ~15 min (kernel job 13.5 min cold) |
 | [`release.yml`](../.github/workflows/release.yml) | tag push `v*` (manual run = build only, no release) | full build → `linux3ds-enhanced-sd.zip`, `linux3ds-enhanced-cia.zip`, `SHA256SUMS` attached to a **pre-release** for the tag | 78 min cold, ~35 min with warm caches |
 | [`qemu-tests.yml`](../.github/workflows/qemu-tests.yml) | manual only | full build, then the four QEMU tests (`run-test.sh`, `run-browser-test.sh`, `run-desktop-test.sh xfce` / `icewm`) in parallel; logs + screenshots as artifacts | build (64 min cold, 54 min warm) + 5-9 min per test |
 
@@ -66,7 +66,9 @@ firmtool `fdc7085c` + pycryptodome 4.7.0. On top of those come `patches/`
 from this repo. Buildroot checks every download against its `.hash` files
 (this includes the Bootlin toolchain). The QEMU test hostapd tarball and
 the NetSurf tarball used by the unit tests are checked against a sha256 in
-the scripts.
+the scripts. The HOME Menu banner is converted with pycgfx at commit `6c2e0cd5`
+(`launcher/banner/build.sh`) in `python:3.12-slim-bookworm` pinned by digest,
+with the Python packages pinned in `launcher/banner/requirements.txt`.
 
 Nothing needed from a developer machine is missing. The only optional
 input that CI leaves out is the 3dslinux.org reference `extract_wifi.py`

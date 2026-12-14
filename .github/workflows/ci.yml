@@ -123,5 +123,26 @@ jobs:
         run: make -C launcher -j"$(nproc)"
       - name: check-safety launcher
         run: scripts/check-safety.sh launcher launcher/linux3ds_launcher.elf launcher/source launcher/assets/cia.rsf
+      - name: Check the 3D HOME Menu banner (CGFX structure, lookups, limits)
+        run: python3 launcher/banner/banner3d/cgfx_check.py launcher/assets/banner.cgfx
       - name: Checksums
         run: sha256sum launcher/linux3ds_launcher.elf launcher/linux3ds_launcher.3dsx
+
+  banner:
+    name: Banner - 3D HOME Menu banner is reproducible and valid
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    container: python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install git and the pinned Python packages
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends git ca-certificates
+          pip install -q --no-cache-dir --no-deps -r launcher/banner/requirements.txt
+      - name: Regenerate banner.cgfx (pinned pycgfx) and compare with the committed file
+        run: BANNER_NATIVE=1 launcher/banner/build.sh --check
+      - name: Checksum
+        run: sha256sum launcher/assets/banner.cgfx

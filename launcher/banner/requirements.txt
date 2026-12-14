@@ -1,0 +1,12 @@
+# Python 3.12 packages for build.sh, installed with --no-deps (pinned; numpy is only
+# for --preview). gltflib also asks for the old "dataclasses" backport, which would
+# shadow the standard library module: it is left out on purpose.
+dataclasses-json==0.6.7
+gltflib==1.0.6
+marshmallow==3.26.2
+mypy_extensions==1.2.0
+numpy==2.5.5
+packaging==26.4
+pillow==13.0.0
+typing-inspect==0.9.0
+typing_extensions==4.16.0

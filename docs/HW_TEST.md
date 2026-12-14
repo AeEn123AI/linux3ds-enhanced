@@ -578,6 +578,52 @@ fails.
 You can copy the files with a PC, or over WiFi with **ftpd** (open ftpd on the
 3DS, connect your FTP client to the address it shows, go to `/linux`).
 
+### Test steps for the 3D HOME Menu banner (branch `banner-3d`)
+
+History: the first test CIA, `linux3ds-enhanced-banner3d.cia`, **crashed the
+HOME Menu** of a New 3DS XL (2026-12-10) because its texture data was not
+0x80-aligned (see `launcher/banner/README.md`). The fixed
+`linux3ds-enhanced-banner3d-fix.cia` (spinning Tux) **worked** on that New
+3DS XL (2026-12-13). The current test CIA,
+`linux3ds-enhanced-banner3d-tuxsvg.cia`, is v0.4.2 with only the HOME Menu
+banner changed (same code, same romfs): a new Tux made from the official
+logo, swaying instead of spinning. It keeps the same structure and the
+aligned texture, but it is a new model and a new animation, so test it like
+this:
+
+1. The HOME Menu caches banners: in FBI → *Titles*, select
+   **linux3ds-enhanced** → *Delete Title* first (your SD files under
+   `/linux` stay), then install `linux3ds-enhanced-banner3d-tuxsvg.cia` with
+   FBI. Leave FBI with HOME; don't highlight the new icon yet.
+2. Select **linux3ds-enhanced** on the HOME Menu. Expected: the chime plays
+   once and the top screen shows the Tux logo as a puffy 3D Tux, **facing
+   you** and swaying gently left and right (about 35 degrees each way, once
+   every 7 s) with a little bob, over and over without a jump; nothing black
+   or flickering; with the 3D slider up he stands out a little. The HOME Menu
+   turns every banner by itself (once every 10 s) and the banner turns him
+   back at the same rate: if he slowly drifts round instead of staying
+   facing you, please say so (it is harmless, only the look).
+3. Move the cursor off and back on it several times, open and close the
+   launcher, suspend/close it with HOME. The HOME Menu must never freeze or
+   crash. Report what you see (photo or video please).
+
+**If the HOME Menu freezes or crashes** (or Luma shows an exception screen):
+
+1. Hold POWER ~10 s to switch off.
+2. Power on, holding the D-pad (left or right) as the HOME Menu appears so
+   the cursor moves off linux3ds-enhanced before its banner loads. If it still
+   starts on it and crashes, power on once without the SD card (the cursor
+   moves to a built-in app), switch off, put the SD card back.
+3. Open **FBI** from another icon (or from the Homebrew Launcher), *Titles* →
+   **linux3ds-enhanced** → *Delete Title*, then install the normal
+   `linux3ds-enhanced.cia` (v0.4.2 release, flat banner) again. Other ways to
+   remove it: System Settings → *Data Management* → *Nintendo 3DS* →
+   *Software* → linux3ds-enhanced → *Delete*; or GodMode9 (hold START at
+   power-on, pick GodMode9) → HOME → *Title manager* → *[A:] SD CARD* → linux3ds-enhanced
+   (`000400000F4C3300`) → *Manage title...* → uninstall.
+4. A CIA with the old flat banner is one build flag away:
+   `make -C launcher cia BANNER=static`.
+
 ---
 
 ## Option B: Manual SD fallback (`linux3ds-enhanced-sd.zip`)
