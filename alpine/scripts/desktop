@@ -9,13 +9,16 @@
 . /usr/lib/linux3ds/common.sh
 
 SESSION=${1:-}
+if [ -z "$SESSION" ] && [ -f /etc/linux3ds-desktop ]; then
+	SESSION=$(tr -d '\r' < /etc/linux3ds-desktop | sed -n 's/^[[:space:]]*DESKTOP[[:space:]]*=[[:space:]]*//p' | tail -n1 | tr -d '[:space:]')
+fi
 if [ -z "$SESSION" ]; then
 	if command -v xfwm4 >/dev/null 2>&1; then
 		SESSION=xfce
 	elif command -v icewm >/dev/null 2>&1; then
 		SESSION=icewm
 	else
-		echo "desktop: neither xfwm4 nor icewm is installed (install with apk)" >&2
+		echo "desktop: no desktop installed (run: l3ds-desktop xfce  or  l3ds-desktop icewm)" >&2
 		exit 1
 	fi
 fi
@@ -44,14 +47,14 @@ if [ -d "$RUN" ] && pidof Xvfb > /dev/null 2>&1; then
 	exit 1
 fi
 
-command -v Xvfb > /dev/null || { dsay "Xvfb missing (apk add xvfb)"; exit 1; }
-command -v ctr-xbridge > /dev/null || { dsay "ctr-xbridge missing (apk add linux3ds-desktop)"; exit 1; }
+command -v Xvfb > /dev/null || { dsay "Xvfb missing (run: l3ds-desktop icewm  or  l3ds-desktop xfce)"; exit 1; }
+command -v ctr-xbridge > /dev/null || { dsay "ctr-xbridge missing (run: l3ds-desktop icewm  or  l3ds-desktop xfce)"; exit 1; }
 if [ "$SESSION" = xfce ] && ! command -v xfwm4 >/dev/null 2>&1; then
-	dsay "xfwm4 missing (apk add xfwm4 xfce4-panel xfdesktop xfce4-settings thunar)"
+	dsay "xfwm4 missing (run: l3ds-desktop xfce)"
 	exit 1
 fi
 if [ "$SESSION" = icewm ] && ! command -v icewm >/dev/null 2>&1; then
-	dsay "icewm missing (apk add icewm)"
+	dsay "icewm missing (run: l3ds-desktop icewm)"
 	exit 1
 fi
 

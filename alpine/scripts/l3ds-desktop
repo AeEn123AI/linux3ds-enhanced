@@ -1,0 +1,646 @@
+#!/bin/sh
+# linux3ds-enhanced: install, check, remove, or grow storage for an Alpine
+# Linux desktop (XFCE or IceWM) from inside Alpine over Linux WiFi.
+#
+# Usage:
+#   l3ds-desktop xfce  [-y|--yes] [--force]   Install XFCE 4.20 (New 3DS only)
+#   l3ds-desktop icewm [-y|--yes] [--force]   Install IceWM 4.1 (New 3DS rec.)
+#   l3ds-desktop status                       Show installed desktop & space
+#   l3ds-desktop remove [-y|--yes]            Remove desktop, return to shell
+#   l3ds-desktop grow <MB> [-y|--yes]         Schedule safe offline ext4 grow
+#
+# Security & safety:
+# - Uses official Alpine mirrors with apk signature checks ON (NEVER --allow-untrusted).
+# - Installs our local signed 3DS desktop bits (ctr-xbridge, l3ds-power-dialog,
+#   400x240 configs, L3DS GTK3 theme) alongside ctr-osk / ctr-mouse / ctr-powerd.
+# - Never touches NAND, never repartitions, never modifies anything outside
+#   /linux/alpine/rootfs.img (and grow requests run offline in initramfs).
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+[ -r /usr/lib/linux3ds/common.sh ] && . /usr/lib/linux3ds/common.sh || {
+	SD=/mnt/sd
+	SDL="$SD/linux"
+	STATE=/run/linux3ds
+	cfg() { echo "${2:-}"; }
+}
+[ -r "$STATE/proxy.env" ] && . "$STATE/proxy.env"
+
+DESKTOP_CONF="${L3DS_DESKTOP_CONF:-/etc/linux3ds-desktop}"
+REPOS_FILE="${L3DS_REPOS_FILE:-/etc/apk/repositories}"
+GROW_CONF="$SDL/alpine/grow.conf"
+MAX_IMG_MB=3584
+
+# Package sets (all verified against official Alpine armhf + local signed l3ds-repo).
+# Split into 3 logical virtual stages so a dropped connection preserves progress
+# and `l3ds-desktop remove` cleanly reclaims all desktop packages without touching
+# user-installed packages or linux3ds-base/osk/kernel-modules.
+X11_PKGS="xvfb xkbcomp xprop dbus dbus-x11 libxtst libxdamage libxfixes"
+APPS_PKGS="font-dejavu xterm gtk+3.0 thunar netsurf"
+ICEWM_PKGS="hicolor-icon-theme icewm linux3ds-desktop"
+XFCE_PKGS="adwaita-icon-theme xfwm4 xfce4-panel xfdesktop xfce4-settings linux3ds-desktop"
+
+# Measured Alpine 3.25 armhf sizes (beyond base Alpine console)
+ICEWM_DL_MB=118
+ICEWM_INST_MB=312
+ICEWM_REQ_MB=370
+ICEWM_REQ_INODES=10000
+
+XFCE_DL_MB=119
+XFCE_INST_MB=331
+XFCE_REQ_MB=390
+XFCE_REQ_INODES=15000
+
+say()  { printf '%s\n' "$*"; }
+warn() { printf 'Warning: %s\n' "$*" >&2; }
+die()  { printf 'Error: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+	cat <<'EOF'
+Usage:
+  l3ds-desktop xfce  [-y] [--force]   Install XFCE desktop (New 3DS / New 2DS only)
+  l3ds-desktop icewm [-y] [--force]   Install IceWM desktop (lighter, New 3DS rec.)
+  l3ds-desktop status                 Show installed desktop, RAM, and image space
+  l3ds-desktop remove [-y]            Remove desktop and return to shell-only boot
+  l3ds-desktop grow <MB> [-y]         Schedule safe offline resize of rootfs.img
+
+Notes:
+  - Downloads ~118-119 MB from Alpine mirrors with RSA signature checks enabled.
+  - Safe to re-run after a dropped WiFi connection.
+  - Use 'wifi status' / 'wifi up' if WiFi is not connected yet.
+EOF
+}
+
+require_root() {
+	[ "$(id -u)" = 0 ] || die "must be run as root"
+}
+
+safe_relpath() {
+	case "$1" in
+		""|/*|*..*|*\\*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+img_path() {
+	local rel
+	rel=$(cfg ALPINE_IMG alpine/rootfs.img)
+	safe_relpath "$rel" || rel=alpine/rootfs.img
+	printf '%s/%s\n' "$SDL" "$rel"
+}
+
+read_configured_desktop() {
+	if [ -f "$DESKTOP_CONF" ]; then
+		tr -d '\r' < "$DESKTOP_CONF" | sed -n 's/^[[:space:]]*DESKTOP[[:space:]]*=[[:space:]]*//p' | tail -n1 | tr -d '[:space:]'
+	fi
+}
+
+get_mem_kb() {
+	if [ -n "${L3DS_TEST_MEM_KB:-}" ]; then
+		printf '%s\n' "$L3DS_TEST_MEM_KB" | tr -dc 0-9
+		return 0
+	fi
+	sed -n 's/^MemTotal:[[:space:]]*\([0-9]*\).*/\1/p' /proc/meminfo 2>/dev/null
+}
+
+get_root_free_mb() {
+	local kb
+	kb=$(df -Pk / 2>/dev/null | awk 'NR==2 {print $4}')
+	echo $(( ${kb:-0} / 1024 ))
+}
+
+get_root_total_mb() {
+	local kb
+	kb=$(df -Pk / 2>/dev/null | awk 'NR==2 {print $2}')
+	echo $(( ${kb:-0} / 1024 ))
+}
+
+get_root_free_inodes() {
+	df -i / 2>/dev/null | awk 'NR>1 {v=$(NF-2)} END {print v}' | tr -dc 0-9
+}
+
+get_sd_free_mb() {
+	local kb
+	kb=$(df -Pk "$SD" 2>/dev/null | awk 'NR==2 {print $4}')
+	echo $(( ${kb:-0} / 1024 ))
+}
+
+get_img_mb() {
+	local p sz
+	p=$(img_path)
+	if [ -f "$p" ] && [ ! -L "$p" ]; then
+		sz=$(stat -c %s "$p" 2>/dev/null || echo 0)
+		echo $(( ${sz:-0} / 1048576 ))
+	else
+		echo 0
+	fi
+}
+
+confirm() {
+	local prompt=$1
+	[ "$AUTO_YES" = 1 ] && return 0
+	[ -t 0 ] || return 0
+	printf '%s [Y/n] ' "$prompt"
+	IFS= read -r ans || return 1
+	case "$ans" in
+		""|y|Y|yes|YES) return 0 ;;
+		*) return 1 ;;
+	esac
+}
+
+repos_need_network() {
+	[ -f "$REPOS_FILE" ] || return 0
+	grep -Ev '^[[:space:]]*(#|$)' "$REPOS_FILE" | grep -Eq '^(https?|ftp)://'
+}
+
+check_repos_configured() {
+	[ -f "$REPOS_FILE" ] || die "missing $REPOS_FILE"
+	local active
+	active=$(grep -Ev '^[[:space:]]*(#|$)' "$REPOS_FILE")
+	[ -n "$active" ] || die "$REPOS_FILE has no enabled repositories"
+	if ! printf '%s\n' "$active" | grep -Fq '/var/lib/linux3ds-repo'; then
+		warn "/var/lib/linux3ds-repo is not listed in $REPOS_FILE (needed for linux3ds-desktop)"
+	fi
+	if printf '%s\n' "$active" | grep -Eq '^https?://' &&
+	   ! printf '%s\n' "$active" | grep -Fq '/community'; then
+		die "Alpine 'community' repository is not enabled in $REPOS_FILE (needed for desktop packages)"
+	fi
+}
+
+check_network() {
+	if ! repos_need_network; then
+		return 0
+	fi
+	local has_ip=0 has_route=0
+	if ip -4 addr show 2>/dev/null | grep -E '^[[:space:]]*inet ' | grep -qv ' 127\.'; then
+		has_ip=1
+	elif ip -6 addr show scope global 2>/dev/null | grep -q 'inet6 '; then
+		has_ip=1
+	fi
+	if ip route 2>/dev/null | grep -q '^default '; then
+		has_route=1
+	elif ip -6 route 2>/dev/null | grep -q '^default '; then
+		has_route=1
+	fi
+	if [ "$has_ip" = 1 ] && [ "$has_route" = 1 ]; then
+		return 0
+	fi
+
+	printf 'Error: No network connection detected (WiFi is down).\n\n' >&2
+	if [ -f "$STATE/wifi.lock/pid" ] && kill -0 "$(cat "$STATE/wifi.lock/pid" 2>/dev/null)" 2>/dev/null; then
+		printf 'Note: WiFi is currently connecting in the background. Wait a few seconds and retry.\n\n' >&2
+	fi
+	cat >&2 <<EOF
+To connect WiFi on 3DS:
+  wifi status      Check current WiFi status
+  wifi up          Connect using your saved 3DS WiFi settings
+  wifi restart     Reconnect if WiFi stalled
+
+If WiFi still fails, check /mnt/sd/linux/wpa_supplicant.conf or re-import
+your saved 3DS WiFi slots in the linux3ds-enhanced launcher.
+Once connected, re-run: l3ds-desktop $TARGET
+EOF
+	exit 1
+}
+
+check_ram() {
+	local target=$1 mem_kb min_kb mem_mb
+	mem_kb=$(get_mem_kb)
+	min_kb=$(cfg DESKTOP_MIN_MEM_KB 200000)
+	mem_mb=$(( ${mem_kb:-0} / 1024 ))
+
+	if [ "${mem_kb:-0}" -ge "$min_kb" ]; then
+		return 0
+	fi
+
+	if [ "$target" = xfce ]; then
+		if [ "$FORCE" != 1 ]; then
+			cat >&2 <<EOF
+Error: XFCE requires a New 3DS / New 2DS (256 MB RAM).
+  Detected RAM: ${mem_mb} MB (Old 3DS / 2DS).
+  XFCE + Xvfb + GTK3 cannot fit in 128 MB RAM.
+
+Stay on the Alpine shell console, or use a New 3DS / New 2DS for XFCE.
+EOF
+			exit 1
+		fi
+		warn "XFCE on ${mem_mb} MB RAM (--force) is unsupported and may run out of memory."
+		warn "You will also need DESKTOP_FORCE=1 in /mnt/sd/linux/config.txt."
+	else
+		if [ "$FORCE" != 1 ]; then
+			cat >&2 <<EOF
+Error: IceWM desktop is designed for New 3DS / New 2DS (256 MB RAM).
+  Detected RAM: ${mem_mb} MB (Old 3DS / 2DS).
+
+To install IceWM anyway at your own risk (with zram swap), re-run:
+  l3ds-desktop icewm --force
+and add DESKTOP_FORCE=1 to /mnt/sd/linux/config.txt.
+EOF
+			exit 1
+		fi
+		warn "Installing IceWM on ${mem_mb} MB RAM (--force). Set DESKTOP_FORCE=1 in /mnt/sd/linux/config.txt."
+	fi
+}
+
+check_space() {
+	local target=$1 req_mb req_inodes inst_mb
+	if [ "$target" = xfce ]; then
+		req_mb=$XFCE_REQ_MB
+		req_inodes=$XFCE_REQ_INODES
+		inst_mb=$XFCE_INST_MB
+	else
+		req_mb=$ICEWM_REQ_MB
+		req_inodes=$ICEWM_REQ_INODES
+		inst_mb=$ICEWM_INST_MB
+	fi
+
+	# Credit already-installed stages so re-running after a partial download or
+	# switching IceWM <-> XFCE does not falsely fail the free-space check.
+	if apk info -e .l3ds-desktop-x11 >/dev/null 2>&1; then
+		req_mb=$((req_mb - 220))
+		req_inodes=$((req_inodes - 4000))
+	fi
+	if apk info -e .l3ds-desktop-apps >/dev/null 2>&1; then
+		req_mb=$((req_mb - 75))
+		req_inodes=$((req_inodes - 3000))
+	fi
+	if apk info -e .l3ds-desktop-wm >/dev/null 2>&1; then
+		req_mb=$((req_mb - 35))
+		req_inodes=$((req_inodes - 2000))
+	fi
+
+	local min_mb=48 min_inodes=1000
+	if [ "$target" = xfce ] && command -v xfwm4 >/dev/null 2>&1 && command -v ctr-xbridge >/dev/null 2>&1; then
+		min_mb=16; min_inodes=500
+	elif [ "$target" = icewm ] && command -v icewm >/dev/null 2>&1 && command -v ctr-xbridge >/dev/null 2>&1; then
+		min_mb=16; min_inodes=500
+	fi
+	[ "$req_mb" -lt "$min_mb" ] && req_mb=$min_mb
+	[ "$req_inodes" -lt "$min_inodes" ] && req_inodes=$min_inodes
+
+	local free_mb total_mb free_inodes img_mb sd_free_mb
+	free_mb=$(get_root_free_mb)
+	total_mb=$(get_root_total_mb)
+	free_inodes=$(get_root_free_inodes)
+	img_mb=$(get_img_mb)
+	sd_free_mb=$(get_sd_free_mb)
+
+	local bad_space=0 bad_inodes=0
+	[ "$free_mb" -lt "$req_mb" ] && bad_space=1
+	if [ -n "$free_inodes" ] && [ "$free_inodes" -lt "$req_inodes" ]; then
+		bad_inodes=1
+	fi
+
+	if [ "$bad_space" = 0 ] && [ "$bad_inodes" = 0 ]; then
+		return 0
+	fi
+
+	if [ "$bad_space" = 1 ]; then
+		printf 'Error: Not enough free space in the Alpine rootfs image (/).\n' >&2
+		printf '  Need:      %d MB free (%s uses ~%d MB installed + headroom)\n' "$req_mb" "$target" "$inst_mb" >&2
+		printf '  Available: %d MB free (of %d MB filesystem' "$free_mb" "$total_mb" >&2
+		[ "$img_mb" -gt 0 ] && printf ', %d MB image file' "$img_mb" >&2
+		printf ')\n\n' >&2
+	else
+		printf 'Error: Not enough free inodes in the Alpine rootfs image (/).\n' >&2
+		printf '  Need: %d free inodes, available: %s\n\n' "$req_inodes" "$free_inodes" >&2
+	fi
+
+	# Offer safe offline image growth if rootfs.img is on mounted SD and below FAT32 cap
+	local rec_mb=1024
+	if [ "$img_mb" -ge 1024 ]; then
+		rec_mb=$((img_mb + 512))
+	fi
+	[ "$rec_mb" -gt "$MAX_IMG_MB" ] && rec_mb=$MAX_IMG_MB
+
+	if [ "$img_mb" -gt 0 ] && [ "$img_mb" -lt "$MAX_IMG_MB" ]; then
+		local delta=$((rec_mb - img_mb))
+		if [ "$sd_free_mb" -ge $((delta + 64)) ]; then
+			cat >&2 <<EOF
+Fix (safe offline grow of /linux/alpine/rootfs.img only, no repartitioning):
+  1. Schedule the resize:  l3ds-desktop grow $rec_mb
+  2. Reboot into Linux:    home   (then START+POWER -> linux3ds_enhanced)
+  3. After boot, re-run:   l3ds-desktop $target
+
+(Alternatively, re-download Alpine in the launcher for a fresh 1024 MB image,
+or grow rootfs.img on a PC with dd + e2fsck -f + resize2fs.)
+EOF
+		else
+			cat >&2 <<EOF
+Fix: Free up space on your SD card (currently ${sd_free_mb} MB free; need ~$((delta + 64)) MB
+more to grow /linux/alpine/rootfs.img to ${rec_mb} MB), then run:
+  l3ds-desktop grow $rec_mb
+EOF
+		fi
+	else
+		cat >&2 <<EOF
+Fix: Free space inside / (e.g. remove unused packages with 'apk del') or use a
+larger ext4 image file (up to ${MAX_IMG_MB} MB on FAT32 SD).
+EOF
+	fi
+	exit 1
+}
+
+do_install() {
+	local target=$1
+	TARGET=$target
+	require_root
+	check_ram "$target"
+	check_space "$target"
+	check_repos_configured
+	check_network
+
+	local dl_mb inst_mb wm_pkgs label
+	if [ "$target" = xfce ]; then
+		dl_mb=$XFCE_DL_MB
+		inst_mb=$XFCE_INST_MB
+		wm_pkgs="$XFCE_PKGS"
+		label="XFCE 4.20"
+	else
+		dl_mb=$ICEWM_DL_MB
+		inst_mb=$ICEWM_INST_MB
+		wm_pkgs="$ICEWM_PKGS"
+		label="IceWM 4.1"
+	fi
+
+	local free_mb total_mb mem_mb
+	free_mb=$(get_root_free_mb)
+	total_mb=$(get_root_total_mb)
+	mem_mb=$(( $(get_mem_kb) / 1024 ))
+
+	say ""
+	say "=== linux3ds-enhanced Alpine Desktop Installer ($label) ==="
+	say "  Console RAM : ${mem_mb} MB"
+	say "  Rootfs (/)  : ${free_mb} MB free / ${total_mb} MB total"
+	say "  Est. sizes  : ~${dl_mb} MB download, ~${inst_mb} MB installed (less if resuming)"
+	say "  Packages    : official Alpine mirrors + local signed linux3ds-desktop"
+	say "  Security    : apk RSA signature verification ENABLED"
+	say ""
+
+	if ! confirm "Proceed with installing $label?"; then
+		say "Cancelled."
+		exit 0
+	fi
+
+	say "[1/4] Updating signed Alpine package indexes..."
+	if ! apk update; then
+		cat >&2 <<EOF
+
+Error: 'apk update' failed (mirror unreachable, TLS error, or bad signature).
+Check:
+  wifi status      Verify WiFi link, IP, and DNS
+  date             TLS certificate checks require an accurate clock
+It is safe to re-run 'l3ds-desktop $target' once fixed.
+EOF
+		exit 1
+	fi
+
+	# Ensure 3DS input/power daemons are installed (kept in world, never removed by remove)
+	if ! apk info -e linux3ds-osk >/dev/null 2>&1; then
+		apk add linux3ds-osk || die "failed installing linux3ds-osk from local repo"
+	fi
+
+	say "[2/4] Installing X11 / Xvfb / D-Bus (largest download; resumable)..."
+	if ! apk add -t .l3ds-desktop-x11 $X11_PKGS; then
+		cat >&2 <<EOF
+
+Error: Failed while installing X11 / Xvfb packages.
+Already-installed packages were kept. Check 'wifi status' / 'wifi up' and
+re-run: l3ds-desktop $target
+EOF
+		exit 1
+	fi
+
+	say "[3/4] Installing fonts, GTK3, Thunar, xterm, and NetSurf..."
+	if ! apk add -t .l3ds-desktop-apps $APPS_PKGS; then
+		cat >&2 <<EOF
+
+Error: Failed while installing desktop applications (X11/Xvfb is already installed).
+Check 'wifi status' / 'wifi up' and re-run: l3ds-desktop $target
+EOF
+		exit 1
+	fi
+
+	say "[4/4] Installing $label + 3DS X bridge & 400x240 desktop configs..."
+	if ! apk add -t .l3ds-desktop-wm $wm_pkgs; then
+		cat >&2 <<EOF
+
+Error: Failed while installing $label / linux3ds-desktop (earlier stages are kept).
+Check 'wifi status' / 'wifi up' and re-run: l3ds-desktop $target
+EOF
+		exit 1
+	fi
+
+	# Enable desktop to start automatically at boot (just like the old IceWM/XFCE profiles)
+	[ -s /etc/machine-id ] || {
+		command -v dbus-uuidgen >/dev/null 2>&1 && dbus-uuidgen --ensure=/etc/machine-id 2>/dev/null || true
+	}
+
+	tmp_conf="${DESKTOP_CONF}.tmp"
+	printf '# Managed by l3ds-desktop\nDESKTOP=%s\n' "$target" > "$tmp_conf" &&
+		mv -f "$tmp_conf" "$DESKTOP_CONF" || die "failed writing $DESKTOP_CONF"
+
+	if command -v rc-update >/dev/null 2>&1; then
+		[ -x /etc/init.d/dbus ]        && rc-update add dbus default        >/dev/null 2>&1 || true
+		[ -x /etc/init.d/l3ds-osk ]    && rc-update add l3ds-osk default    >/dev/null 2>&1 || true
+		[ -x /etc/init.d/l3ds-powerd ] && rc-update add l3ds-powerd default >/dev/null 2>&1 || true
+		[ -x /etc/init.d/l3ds-ui ]     && rc-update add l3ds-ui default     >/dev/null 2>&1 || true
+	fi
+	sync
+
+	local now_free
+	now_free=$(get_root_free_mb)
+	say ""
+	say "=== $label desktop installed and enabled! ==="
+	say "  Rootfs free space remaining : ${now_free} MB"
+	say "  Login shell desktop notice  : hidden"
+	say ""
+	say "Next steps:"
+	say "  - Reboot into desktop: run 'home', then START+POWER -> linux3ds_enhanced"
+	say "  - Or start now:        desktop $target"
+	say "  - Leave desktop:       press SELECT+START (POWER short-press = Power dialog)"
+	say "  - Remove later:        l3ds-desktop remove"
+}
+
+do_remove() {
+	require_root
+	if pidof Xvfb >/dev/null 2>&1 || pidof ctr-xbridge >/dev/null 2>&1; then
+		die "a desktop session is currently running; exit it first (SELECT+START)"
+	fi
+
+	local cur
+	cur=$(read_configured_desktop)
+	if [ -z "$cur" ] &&
+	   ! apk info -e .l3ds-desktop-wm >/dev/null 2>&1 &&
+	   ! apk info -e .l3ds-desktop-apps >/dev/null 2>&1 &&
+	   ! apk info -e .l3ds-desktop-x11 >/dev/null 2>&1 &&
+	   ! apk info -e linux3ds-desktop >/dev/null 2>&1; then
+		say "No desktop is currently installed (already shell-only)."
+		rm -f "$DESKTOP_CONF"
+		exit 0
+	fi
+
+	if ! confirm "Remove desktop packages and return to shell-only boot?"; then
+		say "Cancelled."
+		exit 0
+	fi
+
+	rm -f "$DESKTOP_CONF"
+	if command -v rc-update >/dev/null 2>&1; then
+		rc-update del l3ds-ui default >/dev/null 2>&1 || true
+	fi
+
+	local del_list="" p
+	for p in .l3ds-desktop-wm .l3ds-desktop-apps .l3ds-desktop-x11 \
+	         linux3ds-desktop icewm xfwm4 xfce4-panel xfdesktop xfce4-settings; do
+		if apk info -e "$p" >/dev/null 2>&1; then
+			del_list="$del_list $p"
+		fi
+	done
+	if [ -n "$del_list" ]; then
+		apk del $del_list || die "apk del failed"
+	fi
+	if command -v rc-update >/dev/null 2>&1 && [ ! -x /etc/init.d/dbus ]; then
+		rc-update del dbus default >/dev/null 2>&1 || true
+	fi
+	sync
+
+	say ""
+	say "Desktop removed; Alpine will boot to a shell login again."
+	say "  Rootfs free space: $(get_root_free_mb) MB / $(get_root_total_mb) MB"
+	say "  (3DS console tools, WiFi, SSH, and touch keyboard were kept.)"
+}
+
+do_status() {
+	local cur mem_mb free_mb total_mb free_inodes img_mb sd_free_mb
+	cur=$(read_configured_desktop)
+	mem_mb=$(( $(get_mem_kb) / 1024 ))
+	free_mb=$(get_root_free_mb)
+	total_mb=$(get_root_total_mb)
+	free_inodes=$(get_root_free_inodes)
+	img_mb=$(get_img_mb)
+	sd_free_mb=$(get_sd_free_mb)
+
+	local has_desk=no has_xvfb=no has_xb=no has_osk=no has_icewm=no has_xfce=no has_ns=no
+	apk info -e linux3ds-desktop >/dev/null 2>&1 && has_desk=yes
+	command -v Xvfb >/dev/null 2>&1 && has_xvfb=yes
+	command -v ctr-xbridge >/dev/null 2>&1 && has_xb=yes
+	command -v ctr-osk >/dev/null 2>&1 && has_osk=yes
+	command -v icewm >/dev/null 2>&1 && has_icewm=yes
+	command -v xfwm4 >/dev/null 2>&1 && has_xfce=yes
+	(command -v netsurf-gtk3 >/dev/null 2>&1 || command -v netsurf >/dev/null 2>&1 || command -v netsurf-fb >/dev/null 2>&1) && has_ns=yes
+
+	local ui_svc=disabled dbus_svc=disabled
+	[ -L /etc/runlevels/default/l3ds-ui ] && ui_svc=enabled
+	[ -L /etc/runlevels/default/dbus ] && dbus_svc=enabled
+
+	local notice="shown on login"
+	if [ -n "$cur" ] || [ "$has_icewm" = yes ] || [ "$has_xfce" = yes ]; then
+		notice="hidden (desktop installed)"
+	fi
+
+	say "=== l3ds-desktop status ==="
+	say "Boot desktop  : ${cur:-none (shell only)}"
+	say "Login notice  : $notice"
+	say "OpenRC svcs   : l3ds-ui=$ui_svc, dbus=$dbus_svc"
+	say "Installed     : linux3ds-desktop=$has_desk Xvfb=$has_xvfb ctr-xbridge=$has_xb ctr-osk=$has_osk"
+	say "Sessions/apps : icewm=$has_icewm xfce=$has_xfce netsurf=$has_ns"
+	say "Console RAM   : ${mem_mb} MB ($( [ "$mem_mb" -ge 195 ] && echo 'New 3DS / desktop OK' || echo 'Old 3DS / console only' ))"
+	say "Rootfs (/)    : ${free_mb} MB free / ${total_mb} MB total${free_inodes:+ (${free_inodes} free inodes)}"
+	if [ "$img_mb" -gt 0 ]; then
+		say "Image on SD   : ${img_mb} MB ($(img_path); SD free: ${sd_free_mb} MB)"
+	fi
+	if [ -f "$GROW_CONF" ]; then
+		local gmb
+		gmb=$(tr -d '\r' < "$GROW_CONF" | sed -n 's/^[[:space:]]*GROW_MB[[:space:]]*=[[:space:]]*//p' | tail -n1)
+		say "Pending grow  : ${gmb:-?} MB on next boot ($GROW_CONF)"
+	fi
+}
+
+do_grow() {
+	require_root
+	local target_mb="${1:-}"
+	case "$target_mb" in
+		""|*[!0-9]*) die "usage: l3ds-desktop grow <size_mb> (e.g. 1024, max $MAX_IMG_MB)" ;;
+	esac
+	if [ "$target_mb" -lt 512 ] || [ "$target_mb" -gt "$MAX_IMG_MB" ]; then
+		die "target size must be between 512 and $MAX_IMG_MB MB (FAT32 4 GiB file limit)"
+	fi
+
+	local p cur_mb sd_free_mb delta
+	p=$(img_path)
+	grep -q " $SD " /proc/mounts 2>/dev/null || die "SD card is not mounted at $SD"
+	[ -f "$p" ] && [ ! -L "$p" ] || die "cannot find rootfs image file at $p"
+
+	cur_mb=$(get_img_mb)
+	if [ "$target_mb" -lt $((cur_mb + 64)) ]; then
+		die "target size (${target_mb} MB) must be at least 64 MB larger than current image (${cur_mb} MB)"
+	fi
+
+	delta=$((target_mb - cur_mb))
+	sd_free_mb=$(get_sd_free_mb)
+	if [ "$sd_free_mb" -lt $((delta + 64)) ]; then
+		die "not enough SD free space: need $((delta + 64)) MB free, only ${sd_free_mb} MB available"
+	fi
+
+	say "Schedule safe offline ext4 resize (touches ONLY $p, never repartitions):"
+	say "  Current size : ${cur_mb} MB"
+	say "  Target size  : ${target_mb} MB (+${delta} MB, SD free: ${sd_free_mb} MB)"
+	if ! confirm "Schedule grow for next Linux boot?"; then
+		say "Cancelled."
+		exit 0
+	fi
+
+	mkdir -p "$(dirname "$GROW_CONF")" || die "cannot create directory for $GROW_CONF"
+	printf 'GROW_MB=%s\n' "$target_mb" > "${GROW_CONF}.tmp" &&
+		mv -f "${GROW_CONF}.tmp" "$GROW_CONF" || die "failed writing $GROW_CONF"
+	sync
+
+	say ""
+	say "Scheduled offline resize of $p (${cur_mb} MB -> ${target_mb} MB)."
+	say "Next step: run 'home', then boot Linux via START+POWER -> linux3ds_enhanced."
+	say "Before mounting Alpine, initramfs will run e2fsck, grow only rootfs.img, and run resize2fs."
+}
+
+# ---- Parse arguments ----
+CMD=""
+ARG=""
+AUTO_YES=0
+FORCE=0
+TARGET=""
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+		-y|--yes) AUTO_YES=1 ;;
+		--force)  FORCE=1 ;;
+		-h|--help|help)
+			usage
+			exit 0
+			;;
+		*)
+			if [ -z "$CMD" ]; then
+				CMD="$1"
+			elif [ -z "$ARG" ]; then
+				ARG="$1"
+			else
+				die "unexpected argument: $1 (try: l3ds-desktop --help)"
+			fi
+			;;
+	esac
+	shift
+done
+
+case "$CMD" in
+	xfce|XFCE|xfce4) do_install xfce ;;
+	icewm|ICEWM)     do_install icewm ;;
+	remove|uninstall) do_remove ;;
+	status)          do_status ;;
+	grow|resize)     do_grow "$ARG" ;;
+	"")
+		usage
+		exit 2
+		;;
+	*)
+		die "unknown command '$CMD' (expected: xfce, icewm, status, remove, grow)"
+		;;
+esac

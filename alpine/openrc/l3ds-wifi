@@ -11,9 +11,15 @@ depend() {
 start() {
 	. /usr/lib/linux3ds/common.sh
 	ebegin "Starting 3DS WiFi"
-	local auto ui
+	local auto ui desk=""
 	auto=$(cfg AUTO_TEST 1)
 	ui=$(cfg UI_MODE console)
+	if [ -f /etc/linux3ds-desktop ]; then
+		desk=$(tr -d '\r' < /etc/linux3ds-desktop | sed -n 's/^[[:space:]]*DESKTOP[[:space:]]*=[[:space:]]*//p' | tail -n1 | tr -d '[:space:]')
+		case "$desk" in
+			xfce|icewm) ui="$desk" ;;
+		esac
+	fi
 	case "$ui" in
 		browser|desktop|xfce|icewm) auto=0 ;;
 	esac

@@ -41,10 +41,10 @@ P_KMOD="$STAGE/kmod"
 mkdir -p "$P_KMOD/lib/modules"
 cp -a "$MOD_DIR/lib/modules/." "$P_KMOD/lib/modules/"
 
-# 2. linux3ds-base (WiFi helper, firmware extractor, OpenRC services, power-button, bye/home)
+# 2. linux3ds-base (WiFi helper, firmware extractor, l3ds-desktop, OpenRC services, bye/home)
 P_BASE="$STAGE/base"
 OV="$REPO/rootfs/br2-external/board/linux3ds/overlay"
-mkdir -p "$P_BASE/usr/lib/linux3ds" "$P_BASE/usr/bin" "$P_BASE/usr/sbin" "$P_BASE/etc/init.d"
+mkdir -p "$P_BASE/usr/lib/linux3ds" "$P_BASE/usr/bin" "$P_BASE/usr/sbin" "$P_BASE/etc/init.d" "$P_BASE/etc/profile.d"
 cp "$OV/usr/lib/linux3ds/common.sh" "$P_BASE/usr/lib/linux3ds/"
 cp "$OV/usr/lib/linux3ds/redact"    "$P_BASE/usr/lib/linux3ds/"
 cp "$OV/usr/share/udhcpc/default.script" "$P_BASE/usr/lib/linux3ds/udhcpc.script"
@@ -53,6 +53,8 @@ cp "$OV/usr/sbin/wifi-test"         "$P_BASE/usr/sbin/"
 cp "$OV/usr/sbin/power-button"      "$P_BASE/usr/sbin/"
 cp "$REPO/alpine/scripts/bye"       "$P_BASE/usr/sbin/"
 cp "$REPO/alpine/scripts/home"      "$P_BASE/usr/sbin/"
+cp "$REPO/alpine/scripts/l3ds-desktop" "$P_BASE/usr/bin/"
+cp "$REPO/alpine/profile/l3ds-desktop-hint.sh" "$P_BASE/etc/profile.d/"
 if [ -x "$BR_OUT/target/usr/bin/ar6014-fwextract" ]; then
 	cp "$BR_OUT/target/usr/bin/ar6014-fwextract" "$P_BASE/usr/bin/"
 elif [ -x "$BR_OUT/target/usr/sbin/ar6014-fwextract" ]; then
@@ -62,7 +64,7 @@ else
 	exit 1
 fi
 cp "$REPO/alpine/openrc/"l3ds-*     "$P_BASE/etc/init.d/"
-chmod 644 "$P_BASE/usr/lib/linux3ds/common.sh"
+chmod 644 "$P_BASE/usr/lib/linux3ds/common.sh" "$P_BASE/etc/profile.d/l3ds-desktop-hint.sh"
 chmod 755 "$P_BASE/usr/lib/linux3ds/redact" "$P_BASE/usr/lib/linux3ds/udhcpc.script" \
           "$P_BASE/usr/bin/"* "$P_BASE/usr/sbin/"* "$P_BASE/etc/init.d/"l3ds-*
 
@@ -107,7 +109,7 @@ cat > "$STAGE/manifest.json" <<EOF
     "pkgver": "$L3DS_VER",
     "pkgdesc": "Nintendo 3DS WiFi helper, AR6014 extractor, shutdown tools and OpenRC services",
     "depends": ["busybox", "openrc", "wpa_supplicant", "iw", "wireless-regdb", "dropbear", "so:libc.musl-armhf.so.1"],
-    "provides": ["cmd:ar6014-fwextract=$L3DS_VER", "cmd:wifi=$L3DS_VER", "cmd:wifi-test=$L3DS_VER", "cmd:bye=$L3DS_VER", "cmd:home=$L3DS_VER"],
+    "provides": ["cmd:ar6014-fwextract=$L3DS_VER", "cmd:wifi=$L3DS_VER", "cmd:wifi-test=$L3DS_VER", "cmd:bye=$L3DS_VER", "cmd:home=$L3DS_VER", "cmd:l3ds-desktop=$L3DS_VER"],
     "root": "$P_BASE"
   },
   {

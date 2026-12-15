@@ -78,7 +78,7 @@ safe_rel() {
 
 PROFILE=$(kv "$CONF" PROFILE console)
 IMG_REL=$(kv "$CONF" IMG_REL alpine/rootfs.img)
-IMG_MB=$(kv "$CONF" IMG_MB 512 | tr -dc 0-9)
+IMG_MB=$(kv "$CONF" IMG_MB 1024 | tr -dc 0-9)
 ALPINE_BRANCH=$(kv "$CONF" ALPINE_BRANCH v3.25)
 MIRROR=$(kv "$CONF" MIRROR "https://dl-cdn.alpinelinux.org/alpine")
 MINI_FILE=$(kv "$CONF" MINIROOTFS_FILE minirootfs.tar.gz)
@@ -97,7 +97,7 @@ case "$MIRROR" in
 	*) die "MIRROR must be https:// ($MIRROR)" ;;
 esac
 
-[ -n "$IMG_MB" ] || IMG_MB=512
+[ -n "$IMG_MB" ] || IMG_MB=1024
 # FAT32 max file size is 4 GiB - 1; clamp safely to [256, 3584] MiB.
 if [ "$IMG_MB" -lt 256 ] || [ "$IMG_MB" -gt 3584 ]; then
 	die "IMG_MB=$IMG_MB out of safe range (256..3584 MiB)"
@@ -268,7 +268,7 @@ if [ -c /dev/ttyAMA0 ]; then
 fi
 
 cat > "$MNT/etc/issue" <<EOF
-linux3ds-enhanced - Alpine Linux ($ALPINE_BRANCH armhf, profile: $PROFILE)
+linux3ds-enhanced - Alpine Linux ($ALPINE_BRANCH armhf)
 Kernel \r on \m (\l)
 
 EOF
@@ -296,8 +296,10 @@ add_svc l3ds-osk    default
 add_svc l3ds-powerd default
 add_svc l3ds-wifi   default
 add_svc l3ds-ssh    default
-add_svc l3ds-ui     default
-add_svc dbus        default
+if [ "$PROFILE" = icewm ] || [ "$PROFILE" = xfce ]; then
+	add_svc l3ds-ui default
+	add_svc dbus    default
+fi
 add_svc killprocs shutdown
 add_svc mount-ro  shutdown
 add_svc savecache shutdown

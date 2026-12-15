@@ -24,6 +24,9 @@ start() {
 	case "$(cfg UI_MODE console)" in
 		browser|desktop|xfce|icewm) pad=--pad ;;
 	esac
+	if [ -f /etc/linux3ds-desktop ]; then
+		pad=--pad
+	fi
 	setsid /usr/sbin/ctr-osk --mode "$mode" $pad --pidfile "$pidfile" < /dev/null > /dev/null 2>&1 &
 	eend 0
 }

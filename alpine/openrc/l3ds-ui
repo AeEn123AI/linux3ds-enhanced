@@ -1,26 +1,44 @@
 #!/sbin/openrc-run
-# Start the configured 3DS UI mode (console, browser, xfce, icewm).
+# Start the configured 3DS graphical session (set via l3ds-desktop or UI_MODE).
 
-description="Nintendo 3DS graphical session (UI_MODE)"
+description="Nintendo 3DS graphical session (l3ds-desktop / UI_MODE)"
 
 depend() {
 	after l3ds-sd l3ds-osk l3ds-wifi dbus
 }
 
+alpine_desktop_mode() {
+	local d=""
+	if [ -f /etc/linux3ds-desktop ]; then
+		d=$(tr -d '\r' < /etc/linux3ds-desktop | sed -n 's/^[[:space:]]*DESKTOP[[:space:]]*=[[:space:]]*//p' | tail -n1 | tr -d '[:space:]')
+		case "$d" in
+			xfce|icewm) echo "$d"; return 0 ;;
+		esac
+	fi
+	# Fallback to config.txt UI_MODE only if the requested desktop is installed
+	local m
+	m=$(cfg UI_MODE console)
+	case "$m" in
+		desktop|xfce) [ -x /usr/bin/desktop ] && command -v xfwm4 >/dev/null 2>&1 && { echo xfce; return 0; } ;;
+		icewm)        [ -x /usr/bin/desktop ] && command -v icewm >/dev/null 2>&1 && { echo icewm; return 0; } ;;
+		browser)      [ -x /usr/bin/desktop ] && command -v icewm >/dev/null 2>&1 && { echo browser; return 0; } ;;
+	esac
+	echo console
+}
+
 start() {
 	. /usr/lib/linux3ds/common.sh
 	local mode sess
-	mode=$(cfg UI_MODE console)
+	mode=$(alpine_desktop_mode)
 	case "$mode" in
-	desktop|xfce|icewm)
-		sess=xfce
-		[ "$mode" = icewm ] && sess=icewm
+	xfce|icewm)
+		sess="$mode"
 		if [ ! -x /usr/bin/desktop ]; then
-			ewarn "UI_MODE=$mode requested, but linux3ds-desktop is not installed"
+			ewarn "Desktop '$sess' requested, but linux3ds-desktop is not installed"
 			return 0
 		fi
 		ebegin "Starting 3DS desktop ($sess)"
-		echo "[3ds-alpine] UI_MODE=$mode: starting $sess desktop (SELECT+START quits)" > /dev/console 2>/dev/null || true
+		echo "[3ds-alpine] starting $sess desktop (SELECT+START quits)" > /dev/console 2>/dev/null || true
 		( sleep 2; /usr/bin/desktop "$sess" ) < /dev/null > /dev/null 2>&1 &
 		eend 0
 		;;

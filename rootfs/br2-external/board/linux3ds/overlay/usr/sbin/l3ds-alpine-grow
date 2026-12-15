@@ -1,0 +1,112 @@
+#!/bin/sh
+# Safe offline ext4 image grower (runs inside initramfs BEFORE loop-mounting).
+#
+# Triggered when /mnt/sd/linux/alpine/grow.conf requests GROW_MB=<target_mb>.
+# Strictly touches ONLY the single ext4 image file (/mnt/sd/linux/<ALPINE_IMG>):
+# never repartitions, never modifies anything outside the image file, never
+# touches NAND.
+#
+# Usage: l3ds-alpine-grow <sd-mount-dir> <img-path>
+set -u
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+
+SD="${1:-/mnt/sd}"
+IMG="${2:-}"
+SDL="$SD/linux"
+GROW_CONF="$SDL/alpine/grow.conf"
+LOGDIR="$SDL/logs"
+mkdir -p "$LOGDIR" 2>/dev/null || true
+LOG="$LOGDIR/alpine-grow.log"
+
+say() {
+	echo "[alpine-grow] $*" > /dev/console 2>/dev/null || echo "[alpine-grow] $*"
+	echo "[alpine-grow] $*" >> "$LOG" 2>/dev/null || true
+}
+
+fail() {
+	say "ERROR: $*"
+	sync
+	exit 1
+}
+
+[ -f "$GROW_CONF" ] || exit 0
+: > "$LOG" 2>/dev/null || LOG=/tmp/alpine-grow.log
+
+# Read target size and remove grow.conf immediately so any failure cannot boot-loop
+TARGET_MB=$(tr -d '\r' < "$GROW_CONF" | sed -n 's/^[[:space:]]*GROW_MB[[:space:]]*=[[:space:]]*//p' | tail -n1 | tr -dc 0-9)
+rm -f "$GROW_CONF"
+sync
+
+[ -n "$TARGET_MB" ] || fail "missing GROW_MB in grow.conf"
+if [ "$TARGET_MB" -lt 256 ] || [ "$TARGET_MB" -gt 3584 ]; then
+	fail "GROW_MB=$TARGET_MB out of safe range (256..3584 MiB)"
+fi
+
+# Verify IMG is a regular file (never a symlink or block device) strictly inside $SDL/
+case "$IMG" in
+	"$SDL"/*) ;;
+	*) fail "refused path outside $SDL: $IMG" ;;
+esac
+case "$IMG" in
+	*..*) fail "refused path with traversal: $IMG" ;;
+esac
+[ -f "$IMG" ] && [ ! -L "$IMG" ] || fail "missing or non-regular image file: $IMG"
+
+CUR_BYTES=$(stat -c %s "$IMG" 2>/dev/null || echo 0)
+CUR_MB=$(( ${CUR_BYTES:-0} / 1048576 ))
+if [ "$CUR_MB" -lt 16 ]; then
+	fail "existing image size too small (${CUR_MB} MiB)"
+fi
+if [ "$TARGET_MB" -le "$CUR_MB" ]; then
+	say "Image is already ${CUR_MB} MiB (>= ${TARGET_MB} MiB); nothing to do."
+	exit 0
+fi
+
+DELTA_MB=$((TARGET_MB - CUR_MB))
+AVAIL_KB=$(df -Pk "$SD" 2>/dev/null | awk 'NR==2 {print $4}')
+NEED_KB=$(( (DELTA_MB + 32) * 1024 ))
+if [ -n "$AVAIL_KB" ] && [ "$AVAIL_KB" -lt "$NEED_KB" ]; then
+	fail "not enough SD free space: need $((NEED_KB / 1024)) MiB, have $((AVAIL_KB / 1024)) MiB"
+fi
+
+E2FSCK=$(command -v e2fsck 2>/dev/null || true)
+RESIZE2FS=$(command -v resize2fs 2>/dev/null || true)
+[ -n "$E2FSCK" ] || fail "e2fsck not found in initramfs"
+[ -n "$RESIZE2FS" ] || fail "resize2fs not found in initramfs"
+
+say "Growing $IMG offline: ${CUR_MB} MiB -> ${TARGET_MB} MiB (+${DELTA_MB} MiB)"
+
+# 1. Verify filesystem is healthy BEFORE touching the image file
+say "Step 1/4: Checking ext4 filesystem before resize..."
+"$E2FSCK" -f -p "$IMG" >> "$LOG" 2>&1
+rc=$?
+[ "$rc" -lt 4 ] || fail "pre-resize e2fsck failed (rc=$rc); image untouched"
+
+# 2. Append zeros strictly to the end of the image file (existing fs stays intact if aborted)
+say "Step 2/4: Extending image file (+${DELTA_MB} MiB)..."
+done_mb=0
+while [ "$done_mb" -lt "$DELTA_MB" ]; do
+	chunk=64
+	rem=$((DELTA_MB - done_mb))
+	[ "$rem" -lt "$chunk" ] && chunk=$rem
+	dd if=/dev/zero bs=1048576 count="$chunk" >> "$IMG" 2>> "$LOG" ||
+		fail "failed appending zeros at +${done_mb}/${DELTA_MB} MiB"
+	done_mb=$((done_mb + chunk))
+	say "  extended +${done_mb}/${DELTA_MB} MiB..."
+done
+sync
+
+# 3. Expand ext4 filesystem to fill the extended image
+say "Step 3/4: Running resize2fs..."
+"$RESIZE2FS" "$IMG" >> "$LOG" 2>&1 || fail "resize2fs failed"
+sync
+
+# 4. Verify filesystem after resize
+say "Step 4/4: Verifying resized ext4 filesystem..."
+"$E2FSCK" -f -p "$IMG" >> "$LOG" 2>&1
+rc=$?
+[ "$rc" -lt 4 ] || fail "post-resize e2fsck failed (rc=$rc)"
+sync
+
+say "Successfully grew $IMG to ${TARGET_MB} MiB!"
+exit 0

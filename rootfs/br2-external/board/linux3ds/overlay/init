@@ -102,6 +102,12 @@ try_boot_distro() {
 		return 1
 	fi
 
+	# Safe offline ext4 image grow if scheduled via `l3ds-desktop grow <MB>`
+	if [ -f /mnt/sd/linux/alpine/grow.conf ] && [ -x /usr/sbin/l3ds-alpine-grow ]; then
+		/usr/sbin/l3ds-alpine-grow /mnt/sd "$img" ||
+			echo "[3ds-distro] image grow failed (see /linux/logs/alpine-grow.log); booting existing image" > /dev/console
+	fi
+
 	# Auto-repair ext4 journal / minor inconsistencies from hard power-off
 	e2fsck_bin=$(command -v e2fsck 2>/dev/null || true)
 	if [ -n "$e2fsck_bin" ]; then
