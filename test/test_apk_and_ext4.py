@@ -21,6 +21,12 @@ PROVISIONER = os.path.join(
     REPO, "rootfs", "br2-external", "board", "linux3ds", "overlay",
     "usr", "sbin", "l3ds-alpine-provision"
 )
+GROWER = os.path.join(
+    REPO, "rootfs", "br2-external", "board", "linux3ds", "overlay",
+    "usr", "sbin", "l3ds-alpine-grow"
+)
+DESKTOP_SCRIPT = os.path.join(REPO, "alpine", "scripts", "l3ds-desktop")
+HINT_SCRIPT = os.path.join(REPO, "alpine", "profile", "l3ds-desktop-hint.sh")
 
 
 class TestApkRepoAndExt4(unittest.TestCase):
@@ -145,6 +151,87 @@ class TestApkRepoAndExt4(unittest.TestCase):
                 re.search(r"CURLOPT_SSL_VERIFYHOST\s*,\s*0", txt),
                 f"{fn} disables CURLOPT_SSL_VERIFYHOST!",
             )
+
+    def test_alpine_scripts_never_allow_untrusted_apk(self):
+        for path in (PROVISIONER, DESKTOP_SCRIPT):
+            with open(path, encoding="utf-8") as f:
+                lines = [ln for ln in f if not ln.lstrip().startswith("#")]
+            code = "\n".join(lines)
+            self.assertNotIn("--allow-untrusted", code, f"{path} uses --allow-untrusted!")
+
+    def test_grow_script_resizes_ext4_and_rejects_unsafe_inputs(self):
+        mke2fs = shutil.which("mke2fs") or shutil.which("mkfs.ext4") or "/sbin/mke2fs"
+        e2fsck = shutil.which("e2fsck") or "/sbin/e2fsck"
+        resize2fs = shutil.which("resize2fs") or "/sbin/resize2fs"
+        if not all(os.path.exists(b) for b in (mke2fs, e2fsck, resize2fs)):
+            self.skipTest("mke2fs/e2fsck/resize2fs not installed on host")
+
+        sd = tempfile.mkdtemp(dir=self.tmp)
+        alpine_dir = os.path.join(sd, "linux", "alpine")
+        os.makedirs(alpine_dir)
+        img = os.path.join(alpine_dir, "rootfs.img")
+        grow_conf = os.path.join(alpine_dir, "grow.conf")
+
+        # Create a 20 MiB ext4 image (note: l3ds-alpine-grow enforces target >= 256 MiB
+        # for real SD safety, so we test rejection of unsafe sizes & paths, and a real
+        # 20 -> 260 MiB grow ONLY if host /tmp has >= 512 MiB free).
+        with open(img, "wb") as f:
+            f.truncate(20 * 1024 * 1024)
+        subprocess.run(
+            [mke2fs, "-t", "ext4", "-L", "alpine3ds", "-O", "^64bit", "-m", "1", "-F", img],
+            check=True, capture_output=True,
+        )
+
+        # 1. Rejects path outside $SD/linux/
+        with open(grow_conf, "w") as f:
+            f.write("GROW_MB=512\n")
+        r = subprocess.run(["sh", GROWER, sd, os.path.join(sd, "boot.firm")],
+                           capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(os.path.exists(grow_conf), "grow.conf must be cleared on failure")
+
+        # 2. Rejects > 3584 MiB (FAT32 cap)
+        with open(grow_conf, "w") as f:
+            f.write("GROW_MB=4096\n")
+        r = subprocess.run(["sh", GROWER, sd, img], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+
+        # 3. Rejects symlink image target
+        sym = os.path.join(alpine_dir, "link.img")
+        os.symlink(img, sym)
+        with open(grow_conf, "w") as f:
+            f.write("GROW_MB=512\n")
+        r = subprocess.run(["sh", GROWER, sd, sym], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        os.unlink(sym)
+
+        # 4. Real grow: 20 MiB -> 256 MiB (if /tmp has >= 512 MiB free)
+        st_vfs = os.statvfs(self.tmp)
+        if st_vfs.f_bavail * st_vfs.f_frsize >= 512 * 1024 * 1024:
+            env = os.environ.copy()
+            env["PATH"] = "/sbin:/usr/sbin:" + env.get("PATH", "")
+            with open(grow_conf, "w") as f:
+                f.write("GROW_MB=256\n")
+            r = subprocess.run(["sh", GROWER, sd, img], env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(os.path.getsize(img), 256 * 1024 * 1024)
+            self.assertFalse(os.path.exists(grow_conf))
+            r_chk = subprocess.run([e2fsck, "-fn", img], capture_output=True, text=True)
+            self.assertEqual(r_chk.returncode, 0, r_chk.stdout + r_chk.stderr)
+
+    def test_login_hint_profile_script(self):
+        # Non-interactive shell must emit nothing
+        r_nonint = subprocess.run(
+            ["sh", "-c", f". '{HINT_SCRIPT}'"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(r_nonint.stdout, "")
+        # Verify the script contains the expected l3ds-desktop xfce/icewm notice
+        with open(HINT_SCRIPT, encoding="utf-8") as f:
+            body = f.read()
+        self.assertIn("l3ds-desktop xfce", body)
+        self.assertIn("l3ds-desktop icewm", body)
+        self.assertIn("/etc/linux3ds-desktop", body)
 
 
 if __name__ == "__main__":
