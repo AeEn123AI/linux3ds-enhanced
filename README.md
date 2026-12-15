@@ -36,13 +36,16 @@ In the launcher's first-run setup (and anytime via *Boot → Linux Distro* or
 
 * **Minimal (Buildroot, default, offline):** built-in initramfs + squashfs,
   works with zero internet access.
-* **Alpine Linux (`armhf`, HTTPS download):** real writable ext4 rootfs image
-  (`/linux/alpine/rootfs.img`, loop-mounted, never repartitions the SD card),
-  `apk` package manager, OpenRC services, and our bundled signed local 3DS APK
-  repo (`linux3ds-kernel-modules`, `linux3ds-base`, `linux3ds-osk`,
-  `linux3ds-desktop`) so `apk upgrade` never clobbers 3DS support. Offers
-  **Console**, **IceWM**, and **XFCE**. See [docs/DISTROS.md](docs/DISTROS.md)
-  and [docs/AUDIT.md](docs/AUDIT.md).
+* **Alpine Linux (`armhf`, ~8 MB HTTPS download):** real writable 1024 MiB ext4
+  rootfs image (`/linux/alpine/rootfs.img`, loop-mounted, never repartitions
+  the SD card), `apk` package manager, OpenRC services, and our bundled signed
+  local 3DS APK repo (`linux3ds-kernel-modules`, `linux3ds-base`,
+  `linux3ds-osk`, `linux3ds-desktop`) so `apk upgrade` never clobbers 3DS
+  support. Boots to a normal shell login; install an optional desktop anytime
+  over Linux WiFi with `l3ds-desktop icewm` or `l3ds-desktop xfce` (New 3DS),
+  check with `l3ds-desktop status`, or return to shell-only with
+  `l3ds-desktop remove`. See [docs/DISTROS.md](docs/DISTROS.md) and
+  [docs/AUDIT.md](docs/AUDIT.md).
 
 Boot modes (Minimal and Alpine):
 
@@ -153,8 +156,9 @@ python3 test/test_apk_and_ext4.py -v
   times (including `mac80211_hwsim` fake WPA2 AP, redaction, DHCP, ping, SSH).
 * `run-alpine-test.sh`: verifies official Alpine 3.25 `armhf` RSA signatures
   and deps, builds our signed local 3DS APK repo, and boots QEMU ARM11 MPCore
-  twice (first-boot ext4 provisioning + OpenRC + `apk upgrade --simulate` +
-  second-boot persistence).
+  twice (first-boot ext4 provisioning + OpenRC + login notice + `l3ds-desktop`
+  checks/install/remove + safe offline `l3ds-alpine-grow` + `apk upgrade --simulate`
+  + persistence across grow & reboot).
 
 What cannot be tested without real hardware: the 3DS SD/SDIO controllers,
 AR6014 bring-up on 7.3.7, retail Process9 NWM read-only permissions, and the
