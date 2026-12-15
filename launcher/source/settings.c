@@ -34,6 +34,8 @@ void l3ds_settings_defaults(L3dsSettings *s)
 	s->bottom_mode = L3DS_BOTTOM_OSK;
 	s->ui_mode = L3DS_UI_CONSOLE;
 	s->brightness = 0; /* keep Horizon brightness */
+	snprintf(s->timezone, sizeof(s->timezone), "UTC");
+	s->ntp_enable = true;
 	s->ssh_enable = true;
 	s->root_password[0] = '\0';
 	s->setup_completed = false;
@@ -147,6 +149,10 @@ static void parse_kv_file(const char *path, bool is_config_txt, L3dsSettings *s)
 			int iv = atoi(v);
 			if (iv >= 0 && iv <= 5)
 				s->brightness = iv;
+		} else if (strcasecmp(k, "timezone") == 0) {
+			l3ds_sanitize_timezone(v, s->timezone, sizeof(s->timezone));
+		} else if (strcasecmp(k, "ntp_enable") == 0) {
+			s->ntp_enable = (atoi(v) != 0);
 		} else if (strcasecmp(k, "ssh_enable") == 0) {
 			s->ssh_enable = (atoi(v) != 0);
 		} else if (is_config_txt && strcasecmp(k, "ROOT_PASSWORD") == 0) {
@@ -180,7 +186,7 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		return -1;
 	/* Note: WiFi passwords and ROOT_PASSWORD are NOT stored in launcher.ini
 	 * (they stay strictly in wpa_supplicant.conf and config.txt). */
-	char buf[1536];
+	char buf[2048];
 	int n = snprintf(
 		buf, sizeof(buf),
 		"# Linux 3DS launcher settings (safe to share; contains no passwords)\n"
@@ -208,6 +214,10 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		"bottom_mode=%s\n"
 		"brightness=%d\n"
 		"\n"
+		"[clock]\n"
+		"timezone=%s\n"
+		"ntp_enable=%d\n"
+		"\n"
 		"[ssh]\n"
 		"ssh_enable=%d\n"
 		"\n"
@@ -231,6 +241,8 @@ int l3ds_settings_save_ini(const L3dsSettings *s, const char *ini_path)
 		(int)s->console_font,
 		l3ds_bottom_cfgval(s->bottom_mode),
 		s->brightness,
+		s->timezone[0] ? s->timezone : "UTC",
+		s->ntp_enable ? 1 : 0,
 		s->ssh_enable ? 1 : 0,
 		s->setup_completed ? 1 : 0);
 	if (n < 0 || (size_t)n >= sizeof(buf))
@@ -256,7 +268,10 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 	}
 	safe_pw[pi] = '\0';
 
-	char buf[2048];
+	char safe_tz[64];
+	l3ds_sanitize_timezone(s->timezone, safe_tz, sizeof(safe_tz));
+
+	char buf[3072];
 	const L3dsDistroInfo *di = l3ds_distro_info(s->distro);
 	int n = snprintf(
 		buf, sizeof(buf),
@@ -298,6 +313,14 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"# Bottom screen mode: osk, status, dim\n"
 		"BOTTOM_MODE=%s\n"
 		"\n"
+		"# Timezone (Linux keeps UTC internally; default UTC).\n"
+		"# Accepts aliases (UTC, UK, CET, US/Eastern, US/Pacific, Japan), POSIX TZ\n"
+		"# strings (e.g. GMT0BST,M3.5.0/1,M10.5.0), or IANA names with tzdata.\n"
+		"TIMEZONE=%s\n"
+		"\n"
+		"# Sync clock over NTP automatically once WiFi is up (1 = on, 0 = off)\n"
+		"NTP_ENABLE=%d\n"
+		"\n"
 		"# Start Dropbear SSH server on port 22 (1 = on, 0 = off)\n"
 		"SSH_ENABLE=%d\n"
 		"\n"
@@ -316,6 +339,8 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		s->apply_proxy ? 1 : 0,
 		l3ds_ui_cfgval(s->ui_mode),
 		l3ds_bottom_cfgval(s->bottom_mode),
+		safe_tz,
+		s->ntp_enable ? 1 : 0,
 		s->ssh_enable ? 1 : 0,
 		safe_pw);
 	l3ds_memzero(safe_pw, sizeof(safe_pw));
@@ -415,6 +440,59 @@ const char *l3ds_slot_sel_label(L3dsWifiSlotSelection sel)
 	case L3DS_SLOT_SEL_MANUAL: return "Manual SSID/key";
 	default:                   return "Auto (all slots)";
 	}
+}
+
+void l3ds_sanitize_timezone(const char *in, char *out, size_t cap)
+{
+	if (!out || cap == 0)
+		return;
+	if (!in) {
+		snprintf(out, cap, "UTC");
+		return;
+	}
+	while (*in && isspace((unsigned char)*in))
+		in++;
+	size_t o = 0;
+	for (const char *p = in; *p && o + 1 < cap; p++) {
+		unsigned char c = (unsigned char)*p;
+		if (isalnum(c) || c == '_' || c == '+' || c == '-' ||
+		    c == ':' || c == '/' || c == '.' || c == ',')
+			out[o++] = (char)c;
+	}
+	out[o] = '\0';
+	if (o == 0 || out[0] == '/' || strstr(out, "..") != NULL)
+		snprintf(out, cap, "UTC");
+}
+
+const char *l3ds_tz_display_label(const char *tz)
+{
+	if (!tz || !*tz || strcasecmp(tz, "UTC") == 0)
+		return "UTC";
+	if (strcmp(tz, "GMT0BST,M3.5.0/1,M10.5.0") == 0 ||
+	    strcasecmp(tz, "UK") == 0 || strcasecmp(tz, "Europe/London") == 0)
+		return "UK (GMT/BST)";
+	if (strcmp(tz, "CET-1CEST,M3.5.0,M10.5.0/3") == 0 ||
+	    strcasecmp(tz, "CET") == 0)
+		return "Europe (CET)";
+	if (strcmp(tz, "EST5EDT,M3.2.0,M11.1.0") == 0 ||
+	    strcasecmp(tz, "US/Eastern") == 0)
+		return "US Eastern";
+	if (strcmp(tz, "CST6CDT,M3.2.0,M11.1.0") == 0 ||
+	    strcasecmp(tz, "US/Central") == 0)
+		return "US Central";
+	if (strcmp(tz, "MST7MDT,M3.2.0,M11.1.0") == 0 ||
+	    strcasecmp(tz, "US/Mountain") == 0)
+		return "US Mountain";
+	if (strcmp(tz, "PST8PDT,M3.2.0,M11.1.0") == 0 ||
+	    strcasecmp(tz, "US/Pacific") == 0)
+		return "US Pacific";
+	if (strcmp(tz, "JST-9") == 0 || strcasecmp(tz, "Japan") == 0 ||
+	    strcasecmp(tz, "Asia/Tokyo") == 0)
+		return "Japan (JST)";
+	if (strcmp(tz, "AEST-10AEDT,M10.1.0,M4.1.0/3") == 0 ||
+	    strcasecmp(tz, "Australia/Sydney") == 0)
+		return "Sydney (AEST)";
+	return tz;
 }
 
 void l3ds_read_last_boot(const char *sd_linux_dir, L3dsLastBootInfo *out)

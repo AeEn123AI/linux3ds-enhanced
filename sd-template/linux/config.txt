@@ -30,6 +30,14 @@ APPLY_PROXY=1
 # Bottom screen mode: osk, status, dim
 BOTTOM_MODE=osk
 
+# Timezone (Linux keeps UTC internally; default UTC).
+# Accepts aliases (UTC, UK, CET, US/Eastern, US/Pacific, Japan), POSIX TZ
+# strings (e.g. GMT0BST,M3.5.0/1,M10.5.0), or IANA names with tzdata.
+TIMEZONE=UTC
+
+# Sync clock over NTP automatically once WiFi is up (1 = on, 0 = off)
+NTP_ENABLE=1
+
 # Start Dropbear SSH server on port 22 (1 = on, 0 = off)
 SSH_ENABLE=1
 

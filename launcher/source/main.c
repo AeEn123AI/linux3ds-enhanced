@@ -12,6 +12,7 @@
  * only to allowed paths on the SD card (sdmc:/linux/, /luma/payloads/,
  * temporary /luma/agb.firm with backup/restore, /gm9/scripts/).
  */
+#include "clock_sync.h"
 #include "crypto_util.h"
 #include "dtb_patch.h"
 #include "luma_launch.h"
@@ -104,6 +105,13 @@ int l3ds_app_apply_all(L3dsAppState *app, bool write_wpa, char *err, size_t err_
 					    app->config_txt_path) != 0) {
 		if (err) snprintf(err, err_cap, "failed saving config.txt");
 		return -1;
+	}
+
+	/* Refresh /linux/clock.txt with Horizon time + CFG User Time Offset (read-only). */
+	{
+		L3dsClockSnapshot clk;
+		if (l3ds_clock_read_horizon(&clk))
+			(void)l3ds_clock_write_sd(app->linux_dir, &clk);
 	}
 
 	if (write_wpa) {
@@ -264,6 +272,21 @@ int main(void)
 	/* 2. Load saved settings (launcher.ini over config.txt) */
 	l3ds_settings_load(&app.settings, app.ini_path, app.config_txt_path);
 
+	/* Snapshot Horizon clock + read-only CFG User Time Offset to /linux/clock.txt
+	 * so Linux corrects the raw MCU RTC offset at early boot (even offline). */
+	{
+		L3dsClockSnapshot clk;
+		if (l3ds_clock_read_horizon(&clk)) {
+			(void)l3ds_clock_write_sd(app.linux_dir, &clk);
+			l3ds_launcher_log(app.linux_dir,
+					  "clock: horizon_epoch=%lld rtc_offset_sec=%lld (valid=%d raw_ms=%lld)",
+					  (long long)clk.horizon_epoch,
+					  (long long)clk.offset_sec,
+					  clk.offset_valid ? 1 : 0,
+					  (long long)clk.offset_ms);
+		}
+	}
+
 	/* 3. Refresh status & run automatic first-run / version-update setup */
 	l3ds_app_refresh_status(&app);
 	if (R_SUCCEEDED(romfs_res) &&
@@ -294,6 +317,13 @@ int main(void)
 
 	/* 4. Interactive touch + button menu */
 	l3ds_ui_run(&app);
+
+	/* Refresh /linux/clock.txt on exit so HORIZON_EPOCH stays fresh for START+POWER boots. */
+	{
+		L3dsClockSnapshot clk;
+		if (l3ds_clock_read_horizon(&clk))
+			(void)l3ds_clock_write_sd(app.linux_dir, &clk);
+	}
 
 	/* 5. Wipe sensitive key material in RAM before exiting */
 	l3ds_wifi_import_clear(&app.wifi);

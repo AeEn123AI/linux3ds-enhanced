@@ -62,6 +62,10 @@ typedef struct {
 	L3dsBottomMode bottom_mode;
 	int brightness;            /* 0 = keep Horizon level, 1..5 */
 
+	/* Clock & Timezone */
+	char timezone[64];         /* default "UTC"; POSIX TZ string, alias, or IANA */
+	bool ntp_enable;           /* default true: sync NTP once WiFi is up */
+
 	/* SSH */
 	bool ssh_enable;           /* default true */
 	char root_password[65];    /* stored in config.txt only, NEVER in launcher.log */
@@ -108,6 +112,8 @@ L3dsUiMode l3ds_ui_parse(const char *v);
 bool l3ds_ui_is_desktop(L3dsUiMode m);
 const char *l3ds_bottom_cfgval(L3dsBottomMode m);
 const char *l3ds_slot_sel_label(L3dsWifiSlotSelection sel);
+void l3ds_sanitize_timezone(const char *in, char *out, size_t cap);
+const char *l3ds_tz_display_label(const char *tz);
 
 void l3ds_read_last_boot(const char *sd_linux_dir, L3dsLastBootInfo *out);
 void l3ds_read_ssh_info(const char *sd_linux_dir, L3dsSshInfo *out);

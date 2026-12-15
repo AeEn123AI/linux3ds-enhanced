@@ -41,6 +41,18 @@ static const char *const k_countries[] = {
 	"", "GB", "US", "DE", "FR", "ES", "IT", "NL", "SE", "CA", "AU", "JP"
 };
 
+static const char *const k_timezones[] = {
+	"UTC",
+	"GMT0BST,M3.5.0/1,M10.5.0",
+	"CET-1CEST,M3.5.0,M10.5.0/3",
+	"EST5EDT,M3.2.0,M11.1.0",
+	"CST6CDT,M3.2.0,M11.1.0",
+	"MST7MDT,M3.2.0,M11.1.0",
+	"PST8PDT,M3.2.0,M11.1.0",
+	"JST-9",
+	"AEST-10AEDT,M10.1.0,M4.1.0/3",
+};
+
 static const uint8_t k_manual_secs[] = {
 	L3DS_SEC_WPA2_AES,
 	L3DS_SEC_WPA_AES,
@@ -81,7 +93,7 @@ static int tab_item_count(L3dsMenuTab tab)
 {
 	switch (tab) {
 	case L3DS_TAB_WIFI:  return 7;
-	case L3DS_TAB_BOOT:  return 11;
+	case L3DS_TAB_BOOT:  return 13;
 	case L3DS_TAB_SSH:   return 6;
 	case L3DS_TAB_TOOLS: return 8;
 	default:             return 0;
@@ -194,6 +206,16 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 				snprintf(val, vcap, "Keep Horizon");
 			else
 				snprintf(val, vcap, "Level %d / 5", s->brightness);
+			break;
+		case 9:
+			snprintf(label, lcap, "Timezone");
+			snprintf(val, vcap, "%s", l3ds_tz_display_label(s->timezone));
+			*val_col = strcmp(s->timezone, "UTC") == 0 ? COL_EMERALD_LT : COL_SKY;
+			break;
+		case 10:
+			snprintf(label, lcap, "NTP Time Sync");
+			snprintf(val, vcap, "%s", s->ntp_enable ? "ON (WiFi)" : "OFF");
+			*val_col = s->ntp_enable ? COL_EMERALD_LT : COL_TEXT_MUTED;
 			break;
 		}
 	} else if (tab == L3DS_TAB_SSH) {
@@ -1795,6 +1817,23 @@ static void activate_item(L3dsAppState *app, L3dsMenuTab tab, int idx, int dir)
 			s->brightness = (s->brightness + 6 + dir) % 6;
 			settings_dirty = true;
 			break;
+		case 9: {
+			int cur = -1, cnt = (int)(sizeof(k_timezones) / sizeof(k_timezones[0]));
+			for (int i = 0; i < cnt; i++) {
+				if (strcmp(k_timezones[i], s->timezone) == 0) {
+					cur = i;
+					break;
+				}
+			}
+			int next = (cur < 0) ? 0 : ((cur + cnt + dir) % cnt);
+			snprintf(s->timezone, sizeof(s->timezone), "%s", k_timezones[next]);
+			settings_dirty = true;
+			break;
+		}
+		case 10:
+			s->ntp_enable = !s->ntp_enable;
+			settings_dirty = true;
+			break;
 		}
 	} else if (tab == L3DS_TAB_SSH) {
 		switch (idx) {
@@ -2179,7 +2218,7 @@ void l3ds_ui_run(L3dsAppState *app)
 			activate_item(app, tab, selected, +1);
 			dirty = true;
 		} else if (down & KEY_X) {
-			/* Quick shortcut on Country Code row: manual 2-letter entry via swkbd */
+			/* Quick shortcut on Country Code / Timezone rows: manual entry via swkbd */
 			if (tab == L3DS_TAB_WIFI && selected == 5) {
 				char cc[8] = {0};
 				if (prompt_swkbd("2-letter country code (e.g. GB)",
@@ -2194,6 +2233,17 @@ void l3ds_ui_run(L3dsAppState *app)
 					}
 					char err[128];
 					(void)l3ds_app_apply_all(app, false, err, sizeof(err));
+					dirty = true;
+				}
+			} else if (tab == L3DS_TAB_BOOT && selected == 11) {
+				char tz_in[64] = {0};
+				if (prompt_swkbd("Timezone (UTC, UK, POSIX TZ, or IANA)",
+						 app->settings.timezone, false, tz_in, sizeof(tz_in))) {
+					l3ds_sanitize_timezone(tz_in, app->settings.timezone,
+							       sizeof(app->settings.timezone));
+					char err[128];
+					(void)l3ds_app_apply_all(app, false, err, sizeof(err));
+					set_toast(app, COL_EMERALD_LT, "Timezone saved.");
 					dirty = true;
 				}
 			}
