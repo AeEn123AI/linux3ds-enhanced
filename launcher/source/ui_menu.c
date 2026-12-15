@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "ui.h"
+#include "tux_img.h"
 #include "crypto_util.h"
 #include "distro.h"
 #include "dtb_patch.h"
@@ -300,9 +301,8 @@ static void draw_top_header(const L3dsAppState *app, L3dsSurface *top)
 	ui_fill_rect(top, 0, 0, top->w, 30, COL_HEADER);
 	ui_draw_hline(top, 0, 30, top->w, COL_EMERALD);
 
-	/* Small terminal badge */
-	ui_fill_round_rect(top, 10, 5, 24, 20, 4, COL_EMERALD_BG, COL_EMERALD_LT);
-	ui_draw_text(top, 15, 8, L3DS_FONT_MD, COL_EMERALD_LT, ">_");
+	/* Tux (launcher/assets/gen_tux.py) */
+	ui_draw_image4(top, 13, 4, TUX_IMG_W, TUX_IMG_H, tux_img);
 
 	ui_draw_text(top, 41, 6, L3DS_FONT_LG, COL_TEXT, "linux3ds");
 	{

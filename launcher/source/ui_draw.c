@@ -57,6 +57,17 @@ void ui_fill_gradient_v(L3dsSurface *s, L3dsColor top, L3dsColor bot)
 		memcpy(s->fb + (size_t)x * col_bytes, col_lut, col_bytes);
 }
 
+/* Image as 0xRRGGBBA words (24-bit colour, 4-bit alpha), row-major. */
+void ui_draw_image4(L3dsSurface *s, int x, int y, int w, int h, const uint32_t *px)
+{
+	for (int j = 0; j < h; j++)
+		for (int i = 0; i < w; i++) {
+			uint32_t v = px[j * w + i];
+			blend_px(s, x + i, y + j, (uint8_t)(v >> 20), (uint8_t)(v >> 12),
+				 (uint8_t)(v >> 4), (uint8_t)(v & 0xFu));
+		}
+}
+
 void ui_fill_rect(L3dsSurface *s, int x, int y, int w, int h, L3dsColor col)
 {
 	if (w <= 0 || h <= 0)

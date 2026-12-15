@@ -132,7 +132,7 @@ def make_audio(out_path: Path) -> None:
 
 
 if __name__ == "__main__":
-    make_icon(ASSETS_DIR / "icon.png")
+    # icon.png now comes from gen_tux.py (Tux on the dark tile)
     make_banner(ASSETS_DIR / "banner.png")
     make_audio(ASSETS_DIR / "audio.wav")
-    print("generated icon.png, banner.png, audio.wav in", ASSETS_DIR)
+    print("generated banner.png, audio.wav in", ASSETS_DIR)

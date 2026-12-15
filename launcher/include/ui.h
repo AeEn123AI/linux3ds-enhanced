@@ -74,6 +74,7 @@ typedef enum {
 /* Low-level framebuffer drawing primitives (3DS BGR8 column-major format). */
 void ui_fill_gradient_v(L3dsSurface *s, L3dsColor top, L3dsColor bot);
 void ui_fill_rect(L3dsSurface *s, int x, int y, int w, int h, L3dsColor col);
+void ui_draw_image4(L3dsSurface *s, int x, int y, int w, int h, const uint32_t *px);
 void ui_fill_round_rect(L3dsSurface *s, int x, int y, int w, int h, int rad,
 			L3dsColor fill, L3dsColor border);
 void ui_draw_hline(L3dsSurface *s, int x, int y, int w, L3dsColor col);
