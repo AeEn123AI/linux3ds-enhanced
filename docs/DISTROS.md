@@ -68,7 +68,7 @@ Downloading large desktop packages through Horizon's WiFi stack in the CIA launc
 - **Optional desktop environments (IceWM or XFCE) install later from inside Alpine** using `l3ds-desktop icewm` or `l3ds-desktop xfce` over Linux WiFi via Alpine's own `apk` (with RSA-4096 signature checks enabled; never `--allow-untrusted`). While no desktop is installed, interactive `ash` logins print a short hint via `/etc/profile.d/l3ds-desktop-hint.sh`:
   `Want a desktop? Run: l3ds-desktop xfce   (or: l3ds-desktop icewm)`
 
-Measured against live Alpine `v3.25` `armhf` (`main` + `community` `APKINDEX.tar.gz`, including `install_if` triggers, Dec 2026) and verified end-to-end on QEMU `realview-eb-mpcore` (ARM11 MPCore, ARMv6K + VFPv2, 256 MB RAM) via `test/qemu/run-alpine-test.sh` (27/27 checks passing across 2 boots: RSA-verified `apk add --no-network`, loop-mounted ext4 `switch_root`, ash login notice, `l3ds-desktop` RAM/space/WiFi checks, safe offline `l3ds-desktop grow` via `l3ds-alpine-grow`, RSA-verified desktop install & OpenRC enablement, idempotent re-run, `l3ds-desktop remove`, persistence across grow+reboot, and `apk upgrade --no-network --simulate` keeping all `linux3ds-*` packages intact):
+Measured against live Alpine `v3.25` `armhf` (`main` + `community` `APKINDEX.tar.gz`, including `install_if` triggers, Dec 2026) and verified end-to-end on QEMU `realview-eb-mpcore` (ARM11 MPCore, ARMv6K + VFPv2, 256 MB RAM) via `test/qemu/run-alpine-test.sh` (30/30 checks passing across 2 boots: RSA-verified `apk add --no-network`, loop-mounted ext4 `switch_root`, ash login notice, `l3ds-clock` Horizon `-3600s` offset + timezone + `ntpd` + `hwclock` disabled, `l3ds-desktop` RAM/space/WiFi checks, safe offline `l3ds-desktop grow` via `l3ds-alpine-grow`, RSA-verified desktop install & OpenRC enablement, idempotent re-run, `l3ds-desktop remove`, persistence across grow+reboot, and `apk upgrade --no-network --simulate` keeping all `linux3ds-*` packages intact):
 
 | Component / Option | Where installed | Packages | Download size | Installed size in ext4 | Default ext4 image / free space needed | RAM | 3DS Support |
 |---|---|---:|---:|---:|---|---|---|
@@ -91,11 +91,20 @@ Measured against live Alpine `v3.25` `armhf` (`main` + `community` `APKINDEX.tar
 All 3DS-specific userland components are packaged as genuine, RSA-signed APKv2 packages in a bundled local repository (`/var/lib/linux3ds-repo/armhf/`) with its own public signing key installed at `/etc/apk/keys/linux3ds@local.rsa.pub` and listed first in `/etc/apk/repositories`:
 
 - `linux3ds-kernel-modules` — our Linux 7.3.7 kernel modules (`/lib/modules/<krel>/`)
-- `linux3ds-base` — `common.sh`, `redact`, `udhcpc.script`, `ar6014-fwextract`, `wifi`, `wifi-test`, `power-button`, `bye`, `home`, `l3ds-desktop`, `/etc/profile.d/l3ds-desktop-hint.sh`, and OpenRC services (`l3ds-sd`, `l3ds-osk`, `l3ds-powerd`, `l3ds-wifi`, `l3ds-ssh`, `l3ds-ui`)
+- `linux3ds-base` — `common.sh`, `redact`, `udhcpc.script`, `ar6014-fwextract`, `wifi`, `wifi-test`, `l3ds-clock`, `power-button`, `bye`, `home`, `l3ds-desktop`, `/etc/profile.d/l3ds-desktop-hint.sh`, `/etc/profile.d/l3ds-tz.sh`, and OpenRC services (`l3ds-sd`, `l3ds-osk`, `l3ds-powerd`, `l3ds-wifi`, `l3ds-ssh`, `l3ds-ui`)
 - `linux3ds-osk` — `ctr-osk`, `ctr-mouse`, `ctr-powerd`
 - `linux3ds-desktop` — `ctr-xbridge`, `l3ds-power-dialog`, `/usr/bin/desktop`, `/usr/bin/browser-x`, 400×240 Xfce/IceWM defaults, and compact L3DS GTK3 theme
 
 Zero files overlap with upstream Alpine packages (even our udhcpc script lives at `/usr/lib/linux3ds/udhcpc.script` to avoid clobbering BusyBox's `/usr/share/udhcpc/default.script`), so `apk update && apk upgrade` never clobbers or removes any 3DS daemon, service, or kernel module.
+
+### Clock, Horizon RTC offset, NTP & Timezone (`l3ds-clock`)
+
+- **Why the clock could be 1 hour off on real hardware:** Linux's `3dsmcu-rtc` driver reads the raw 3DS MCU RTC registers (`0x30..0x36`). Horizon OS never rewrites those raw hardware registers when you change the clock in System Settings (for example, UK BST ↔ GMT); instead Horizon stores a signed 64-bit millisecond **User Time Offset** (`displayed - raw_rtc`) in NAND config block `0x00030001`.
+- **How `linux3ds-enhanced` fixes it (strictly read-only on NAND/RTC):**
+  1. The CIA launcher reads `osGetTime()` and CFG block `0x00030001` strictly **read-only** (`cfg:u` `CFGU_GetConfigInfoBlk2`) and saves `/linux/clock.txt` (`HORIZON_EPOCH`, `RTC_OFFSET_SEC`, `RTC_OFFSET_VALID`).
+  2. Early in boot (`l3ds-sd` on Alpine, `S05sd` on Minimal), `/usr/sbin/l3ds-clock boot` applies `RTC_OFFSET_SEC` (and `HORIZON_EPOCH` floor if the raw RTC lost power) to Linux's **kernel system clock only** — never writing back to `/dev/rtc0` (`hwclock -w` is never called and OpenRC `hwclock` stays disabled so Horizon OS and 3DS games' anti-time-travel checks stay untouched).
+  3. Once WiFi connects (`wifi up` / `wifi-test`), `l3ds-clock ntp --bg` syncs with NTP via BusyBox `ntpd` (`pool.ntp.org`, `time.cloudflare.com`; controllable via `NTP_ENABLE=1|0` and `NTP_SERVERS` in `config.txt`).
+- **Timezone (UTC default):** Linux keeps **UTC** internally. Change the display timezone via *Boot → Timezone* in the launcher (`X` for custom), by editing `TIMEZONE=` in `/linux/config.txt`, or inside Linux with `l3ds-clock tz <TZ>` (e.g. `l3ds-clock tz uk`, `l3ds-clock tz list`, `l3ds-clock tz reset`). Built-in aliases map to POSIX TZ strings (e.g. `GMT0BST,M3.5.0/1,M10.5.0`) that work natively in musl with zero extra packages, or to IANA names when `tzdata` is installed on Alpine (`apk add tzdata`).
 
 ---
 

@@ -27,6 +27,14 @@ GROWER = os.path.join(
 )
 DESKTOP_SCRIPT = os.path.join(REPO, "alpine", "scripts", "l3ds-desktop")
 HINT_SCRIPT = os.path.join(REPO, "alpine", "profile", "l3ds-desktop-hint.sh")
+CLOCK_SCRIPT = os.path.join(
+    REPO, "rootfs", "br2-external", "board", "linux3ds", "overlay",
+    "usr", "sbin", "l3ds-clock"
+)
+TZ_PROFILE_SCRIPT = os.path.join(
+    REPO, "rootfs", "br2-external", "board", "linux3ds", "overlay",
+    "etc", "profile.d", "l3ds-tz.sh"
+)
 
 
 class TestApkRepoAndExt4(unittest.TestCase):
@@ -232,6 +240,110 @@ class TestApkRepoAndExt4(unittest.TestCase):
         self.assertIn("l3ds-desktop xfce", body)
         self.assertIn("l3ds-desktop icewm", body)
         self.assertIn("/etc/linux3ds-desktop", body)
+
+    def test_l3ds_clock_offset_timezone_and_safety(self):
+        # 1. Static guard: l3ds-clock must NEVER write to the raw hardware RTC (hwclock)
+        with open(CLOCK_SCRIPT, encoding="utf-8") as f:
+            code = "\n".join(ln for ln in f.read().splitlines()
+                             if not ln.lstrip().startswith("#"))
+        self.assertNotIn("hwclock", code)
+        # Shell syntax check on both clock scripts
+        for p in (CLOCK_SCRIPT, TZ_PROFILE_SCRIPT):
+            r = subprocess.run(["sh", "-n", p], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, f"sh -n failed for {p}: {r.stderr}")
+
+        sd = tempfile.mkdtemp(dir=self.tmp)
+        sdl = os.path.join(sd, "linux")
+        os.makedirs(sdl)
+        state = tempfile.mkdtemp(dir=self.tmp)
+        etc_tz = os.path.join(self.tmp, "linux3ds-tz")
+        clock_file = os.path.join(sdl, "clock.txt")
+        cfg_file = os.path.join(sdl, "config.txt")
+        ini_file = os.path.join(sdl, "launcher.ini")
+
+        with open(cfg_file, "w") as f:
+            f.write("TIMEZONE=UTC\nNTP_ENABLE=1\n")
+        with open(ini_file, "w") as f:
+            f.write("[clock]\ntimezone=UTC\nntp_enable=1\n")
+        # Alfie's UK scenario: raw MCU RTC 1h ahead (16:30), CFG offset = -3600s -> 15:30 UTC
+        with open(clock_file, "w") as f:
+            f.write("HORIZON_EPOCH=1765812600\nRTC_OFFSET_SEC=-3600\nRTC_OFFSET_VALID=1\n")
+
+        base_env = os.environ.copy()
+        base_env.update({
+            "L3DS_SD": sd,
+            "L3DS_STATE": state,
+            "L3DS_ETC_TZ": etc_tz,
+            "L3DS_DRY_RUN": "1",
+            "L3DS_FAKE_NOW": "1765816200",
+        })
+        r = subprocess.run(["sh", CLOCK_SCRIPT, "boot"], env=base_env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        applied_path = os.path.join(state, "clock_boot_applied")
+        with open(applied_path) as f:
+            applied = f.read()
+        self.assertIn("before=1765816200", applied)
+        self.assertIn("after=1765812600", applied)
+        self.assertIn("applied=1", applied)
+        self.assertIn("reason=rtc_offset(-3600s)", applied)
+
+        # 2. Idempotency: re-running boot must NOT double-apply -3600s
+        r2 = subprocess.run(["sh", CLOCK_SCRIPT, "boot"], env=base_env,
+                            capture_output=True, text=True)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        with open(applied_path) as f:
+            self.assertEqual(f.read(), applied)
+
+        # 3. UK summer BST (2026-07-15 16:30 BST wall clock -> 15:30 UTC internal clock)
+        os.unlink(applied_path)
+        with open(cfg_file, "w") as f:
+            f.write("TIMEZONE=uk\nNTP_ENABLE=1\n")
+        with open(clock_file, "w") as f:
+            f.write("HORIZON_EPOCH=1784133000\nRTC_OFFSET_SEC=0\nRTC_OFFSET_VALID=1\n")
+        env_bst = dict(base_env, L3DS_FAKE_NOW="1784133000", L3DS_ZONEINFO="/nonexistent")
+        r3 = subprocess.run(["sh", CLOCK_SCRIPT, "boot"], env=env_bst,
+                            capture_output=True, text=True)
+        self.assertEqual(r3.returncode, 0, r3.stderr)
+        with open(applied_path) as f:
+            bst_txt = f.read()
+        self.assertIn("tz=GMT0BST,M3.5.0/1,M10.5.0", bst_txt)
+        self.assertIn("after=1784129400", bst_txt)  # 15:30 UTC = 16:30 BST
+
+        # 4. Dead battery RTC reset to year 2000 clamps up to HORIZON_EPOCH floor
+        os.unlink(applied_path)
+        with open(cfg_file, "w") as f:
+            f.write("TIMEZONE=UTC\n")
+        with open(clock_file, "w") as f:
+            f.write("HORIZON_EPOCH=1765812600\nRTC_OFFSET_SEC=0\nRTC_OFFSET_VALID=1\n")
+        env_dead = dict(base_env, L3DS_FAKE_NOW="946684805")
+        r4 = subprocess.run(["sh", CLOCK_SCRIPT, "boot"], env=env_dead,
+                            capture_output=True, text=True)
+        self.assertEqual(r4.returncode, 0, r4.stderr)
+        with open(applied_path) as f:
+            dead_txt = f.read()
+        self.assertIn("after=1765812600", dead_txt)
+        self.assertIn("reason=horizon_floor", dead_txt)
+
+        # 5. l3ds-clock tz uk / reset updates tz.env, etc_tz, config.txt, and launcher.ini
+        def _read(p):
+            with open(p, encoding="utf-8") as fh:
+                return fh.read()
+
+        r5 = subprocess.run(["sh", CLOCK_SCRIPT, "tz", "uk"], env=env_bst,
+                            capture_output=True, text=True)
+        self.assertEqual(r5.returncode, 0, r5.stdout + r5.stderr)
+        self.assertIn("GMT0BST,M3.5.0/1,M10.5.0", _read(os.path.join(state, "tz.env")))
+        self.assertEqual(_read(etc_tz).strip(), "GMT0BST,M3.5.0/1,M10.5.0")
+        self.assertIn("TIMEZONE=GMT0BST,M3.5.0/1,M10.5.0", _read(cfg_file))
+        self.assertIn("timezone=GMT0BST,M3.5.0/1,M10.5.0", _read(ini_file))
+
+        r6 = subprocess.run(["sh", CLOCK_SCRIPT, "tz", "reset"], env=env_bst,
+                            capture_output=True, text=True)
+        self.assertEqual(r6.returncode, 0, r6.stdout + r6.stderr)
+        self.assertFalse(os.path.exists(etc_tz))
+        self.assertIn("export TZ='UTC'", _read(os.path.join(state, "tz.env")))
+        self.assertIn("TIMEZONE=UTC", _read(cfg_file))
 
 
 if __name__ == "__main__":

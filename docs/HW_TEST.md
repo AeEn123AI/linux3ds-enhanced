@@ -24,11 +24,12 @@ You can use either:
   the GodMode9 script, edit `wpa_supplicant.conf`, and boot via `START+POWER`
   from Luma's chainloader.
 
-> **Hardware qualification note:** All host unit tests (17/17 launcher suites
-> under ASan/UBSan + 7/7 APK repo/ext4/grow/TLS safety tests), Luma3DS `patchAgbFirm`
+> **Hardware qualification note:** All host unit tests (18/18 launcher suites
+> under ASan/UBSan + 8/8 APK repo/ext4/grow/clock/TLS safety tests), Luma3DS `patchAgbFirm`
 > simulations (v13.3.3 / v13.4 / v13.5), the 2-boot QEMU ARM11 MPCore Alpine
-> 3.25 `armhf` ext4 test (`test/qemu/run-alpine-test.sh`, 27/27 including login
-> notice, `l3ds-desktop`, and offline `l3ds-alpine-grow`), the 3-boot QEMU
+> 3.25 `armhf` ext4 test (`test/qemu/run-alpine-test.sh`, 30/30 including login
+> notice, `l3ds-clock` Horizon `-3600s` offset/TZ/NTP, `l3ds-desktop`, and
+> offline `l3ds-alpine-grow`), the 3-boot QEMU
 > `mac80211_hwsim` WiFi test, and the Azahar emulator CIA test pass. Initial
 > testing on a retail New 3DS XL (Luma3DS v13.x) confirmed **FBI CIA install,
 > launcher boot, RomFS→SD setup, and read-only 3DS CFG WiFi slot auto-import
@@ -224,8 +225,10 @@ switches tabs, **START** boots, **B** exits):
   console test spam; default ON), kernel `loglevel` (0–7), WiFi debug level
   (0–3), neighbor SSID/MAC log redaction, extra kernel cmdline (`swkbd`,
   patched into `/chosen/bootargs`), console font, bottom-screen mode
-  (`Touch keyboard`, `Status banner`, or `Dim / quiet`), and pre-boot LCD
-  brightness (`Keep Horizon` or 1–5).
+  (`Touch keyboard`, `Status banner`, or `Dim / quiet`), pre-boot LCD
+  brightness (`Keep Horizon` or 1–5), **Timezone** (default `UTC`, presets for
+  UK/CET/US/Japan/Sydney or `X` for custom POSIX TZ / IANA), and **NTP Time
+  Sync** (default ON over WiFi).
 * **SSH:** toggle Dropbear SSH (port 22) on/off, set/clear `ROOT_PASSWORD`
   (masked, stored only in `config.txt`), toggle applying Horizon static IP /
   DNS and proxy settings, and inspect last boot IP, `ed25519_host_key` SHA-256
@@ -499,9 +502,10 @@ is untouched on this branch).
    ```text
    Want a desktop? Run: l3ds-desktop xfce   (or: l3ds-desktop icewm)
    ```
-7. Connect WiFi if not already connected in the background, and verify Alpine base:
+7. Connect WiFi if not already connected in the background, and verify Alpine base & clock:
    ```sh
    wifi status                       # or: wifi up
+   date && l3ds-clock status         # expect accurate UTC time (no longer 1h ahead!) + NTP synced
    cat /etc/alpine-release           # expect 3.25.x
    uname -a                          # expect Linux 3ds 7.3.7-... armv6l
    df -h / /mnt/sd                   # / on /dev/loop0 (ext4), /mnt/sd on vfat
@@ -510,6 +514,8 @@ is untouched on this branch).
    l3ds-desktop status               # shows "none (shell only)", RAM, image free space
    free -m                           # note idle RAM
    ```
+   *(Optional timezone test: `l3ds-clock tz uk` sets UK GMT/BST auto-DST while keeping
+   Linux's internal clock in UTC; `l3ds-clock tz reset` returns to UTC.)*
 
 #### 3. Install IceWM desktop inside Alpine (`l3ds-desktop icewm`) & reboot into desktop (New 3DS / New 2DS XL)
 
@@ -703,6 +709,7 @@ Last Boot Log*), or copy them over FTP / PC:
 | `boot_trace.txt` | snapshot of the loader's `/linux/boot_trace.txt` breadcrumbs (56 sectors: latest, seamless, chainload, kernel watcher, kernel log ring) |
 | `boot_info.txt` | `boot=seamless` or `chainload`, kernel stage, CPUs online, uptime when the SD card was mounted |
 | `power.log` | power button presses and what was done |
+| `clock.log` | early-boot Horizon RTC offset adjustment, timezone, and NTP sync results |
 | `../boot_trace_last.txt` | the same, decoded by the launcher |
 | `../launcher.log` | redacted setup/launch diagnostics from the CIA launcher |
 

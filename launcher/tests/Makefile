@@ -3,6 +3,7 @@ CFLAGS := -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -
 LDFLAGS := -fsanitize=address,undefined -lz -lcrypto
 
 CORE_SRCS := \
+	../source/clock_sync.c \
 	../source/crypto_util.c \
 	../source/wifi_cfg.c \
 	../source/nwm_fw.c \

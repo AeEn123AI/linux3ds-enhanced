@@ -241,10 +241,10 @@ mkdir -p "$P_KMOD/lib/modules" \
 cp -a "$OUT/modules-qemu/lib/modules/." "$P_KMOD/lib/modules/"
 cp "$OV/usr/lib/linux3ds/common.sh" "$OV/usr/lib/linux3ds/redact" "$P_BASE/usr/lib/linux3ds/"
 cp "$OV/usr/share/udhcpc/default.script" "$P_BASE/usr/lib/linux3ds/udhcpc.script"
-cp "$OV/usr/sbin/wifi" "$OV/usr/sbin/wifi-test" "$OV/usr/sbin/power-button" "$P_BASE/usr/sbin/"
+cp "$OV/usr/sbin/wifi" "$OV/usr/sbin/wifi-test" "$OV/usr/sbin/power-button" "$OV/usr/sbin/l3ds-clock" "$P_BASE/usr/sbin/"
 cp "$REPO/alpine/scripts/bye" "$REPO/alpine/scripts/home" "$P_BASE/usr/sbin/"
 cp "$REPO/alpine/scripts/l3ds-desktop" "$P_BASE/usr/bin/"
-cp "$REPO/alpine/profile/l3ds-desktop-hint.sh" "$P_BASE/etc/profile.d/"
+cp "$REPO/alpine/profile/l3ds-desktop-hint.sh" "$OV/etc/profile.d/l3ds-tz.sh" "$P_BASE/etc/profile.d/"
 cp "$ARM_BIN_DIR/ar6014-fwextract" "$P_BASE/usr/bin/"
 cp "$REPO/alpine/openrc/"l3ds-* "$P_BASE/etc/init.d/"
 
@@ -312,6 +312,41 @@ start() {
 			l3ds-desktop grow 640 -y > /tmp/grow-sched.out 2>&1
 			echo "boot1_grow_sched_rc=$?"
 			echo "boot1_grow_conf=$(cat "$SDL/alpine/grow.conf" 2>/dev/null | tr '\n' ' ')"
+
+			# 6. Verify early-boot Horizon clock offset (-3600s) applied once, TZ works, ntpd exists, hwclock disabled
+			if [ -f "$STATE/clock_boot_applied" ]; then
+				cb_bef=$(sed -n 's/^before=//p' "$STATE/clock_boot_applied")
+				cb_aft=$(sed -n 's/^after=//p' "$STATE/clock_boot_applied")
+				cb_app=$(sed -n 's/^applied=//p' "$STATE/clock_boot_applied")
+				cb_rsn=$(sed -n 's/^reason=//p' "$STATE/clock_boot_applied")
+				echo "boot1_clock_delta=$((cb_aft - cb_bef))"
+				echo "boot1_clock_applied=$cb_app"
+				echo "boot1_clock_reason=$cb_rsn"
+			else
+				echo "boot1_clock_applied=MISSING"
+			fi
+			# Re-running l3ds-clock boot must NOT double-apply -3600s
+			ep_before_rerun=$(date -u +%s)
+			/usr/sbin/l3ds-clock boot >/dev/null 2>&1
+			ep_after_rerun=$(date -u +%s)
+			rerun_diff=$((ep_after_rerun - ep_before_rerun))
+			[ "$rerun_diff" -ge -5 ] && [ "$rerun_diff" -le 5 ] && echo "boot1_clock_idempotent=OK" || echo "boot1_clock_idempotent=DRIFT_${rerun_diff}"
+			# Timezone switch + login shell inheritance + reset
+			/usr/sbin/l3ds-clock tz uk >/dev/null 2>&1
+			echo "boot1_tz_uk=$(ash -l -c 'echo "$TZ"' </dev/null 2>/dev/null)"
+			/usr/sbin/l3ds-clock tz reset >/dev/null 2>&1
+			echo "boot1_tz_reset=$(ash -l -c 'echo "$TZ"' </dev/null 2>/dev/null)"
+			# BusyBox ntpd applet present and OpenRC hwclock disabled (never write raw MCU RTC)
+			if command -v ntpd >/dev/null 2>&1 || busybox --list 2>/dev/null | grep -qx ntpd; then
+				echo "boot1_has_ntpd=YES"
+			else
+				echo "boot1_has_ntpd=NO"
+			fi
+			if find /etc/runlevels -name hwclock 2>/dev/null | grep -q hwclock; then
+				echo "boot1_hwclock_disabled=NO"
+			else
+				echo "boot1_hwclock_disabled=YES"
+			fi
 		else
 			# ---- BOOT 2: post-grow checks, WiFi-down check, signed local desktop install & remove ----
 			echo "persist_found=$(cat /root/persist-marker.txt)"
@@ -377,7 +412,7 @@ start() {
 	return 0
 }
 PROBE
-chmod 644 "$P_BASE/usr/lib/linux3ds/common.sh" "$P_BASE/etc/profile.d/l3ds-desktop-hint.sh"
+chmod 644 "$P_BASE/usr/lib/linux3ds/common.sh" "$P_BASE/etc/profile.d/l3ds-desktop-hint.sh" "$P_BASE/etc/profile.d/l3ds-tz.sh"
 chmod 755 "$P_BASE/etc/init.d/"l3ds-* "$P_BASE/usr/bin/"* "$P_BASE/usr/sbin/"* "$P_BASE/usr/lib/linux3ds/redact" "$P_BASE/usr/lib/linux3ds/udhcpc.script"
 for b in ctr-osk ctr-mouse ctr-powerd; do
 	cp "$ARM_BIN_DIR/$b" "$P_OSK/usr/sbin/$b"
@@ -387,7 +422,7 @@ done
 cat > "$T/l3ds-repo.json" <<EOF
 [
   {"pkgname":"linux3ds-kernel-modules","pkgver":"7.3.7-r0","pkgdesc":"QEMU 3DS kernel modules","depends":[],"provides":[],"root":"$P_KMOD"},
-  {"pkgname":"linux3ds-base","pkgver":"0.4.2-r0","pkgdesc":"3DS base + l3ds-desktop + OpenRC services","depends":["busybox","openrc","wpa_supplicant","iw","wireless-regdb","dropbear"],"provides":["cmd:l3ds-desktop=0.4.2-r0"],"root":"$P_BASE"},
+  {"pkgname":"linux3ds-base","pkgver":"0.4.2-r0","pkgdesc":"3DS base + l3ds-desktop + l3ds-clock + OpenRC services","depends":["busybox","openrc","wpa_supplicant","iw","wireless-regdb","dropbear"],"provides":["cmd:l3ds-desktop=0.4.2-r0","cmd:l3ds-clock=0.4.2-r0"],"root":"$P_BASE"},
   {"pkgname":"linux3ds-osk","pkgver":"0.4.2-r0","pkgdesc":"3DS ctr-osk/mouse/powerd","depends":["linux3ds-base"],"provides":[],"root":"$P_OSK"},
   {"pkgname":"linux3ds-desktop","pkgver":"0.4.2-r0","pkgdesc":"3DS Xvfb bridge and 400x240 configs","depends":["linux3ds-base","linux3ds-osk","xvfb","dbus","dbus-x11"],"provides":["cmd:ctr-xbridge=0.4.2-r0","cmd:desktop=0.4.2-r0"],"root":"$P_DESK"}
 ]
@@ -505,8 +540,10 @@ echo 'start=2048, type=c' | sfdisk -q "$IMG"
 MT="$IMG@@1M"
 mformat -i "$MT" -F -v 3DS-SD ::
 mmd -i "$MT" ::/linux ::/linux/alpine
-printf 'DISTRO=alpine\r\nALPINE_IMG=alpine/rootfs.img\r\nAUTO_TEST=0\r\nSHELL_WIFI=0\r\nSSH_ENABLE=0\r\nUI_MODE=console\r\n' > "$T/sd/config.txt"
-mcopy -i "$MT" "$T/sd/config.txt" ::/linux/
+printf 'DISTRO=alpine\r\nALPINE_IMG=alpine/rootfs.img\r\nAUTO_TEST=0\r\nSHELL_WIFI=0\r\nSSH_ENABLE=0\r\nUI_MODE=console\r\nTIMEZONE=UTC\r\nNTP_ENABLE=1\r\n' > "$T/sd/config.txt"
+NOW_EP=$(date -u +%s)
+printf 'HORIZON_EPOCH=%s\nRTC_OFFSET_SEC=-3600\nRTC_OFFSET_VALID=1\n' "$((NOW_EP - 3600))" > "$T/sd/clock.txt"
+mcopy -i "$MT" "$T/sd/config.txt" "$T/sd/clock.txt" ::/linux/
 mcopy -s -i "$MT" "$T/stage" ::/linux/alpine/stage
 mcopy -s -i "$MT" "$T/l3ds-repo" ::/linux/l3ds-repo
 mcopy -s -i "$MT" "$T/test-desktop-mirror" ::/test-desktop-mirror
@@ -563,6 +600,9 @@ check "l3ds-desktop status reports shell-only"      'grep -q "^boot1_desktop_sta
 check "l3ds-desktop rejects XFCE on Old 3DS RAM"    'grep -q "^boot1_o3ds_xfce_rc=1$" "$T/probe.txt" && grep -q "^boot1_o3ds_xfce_msg=OK$" "$T/probe.txt"'
 check "l3ds-desktop rejects too-small 256 MB image" 'grep -q "^boot1_small_img_rc=1$" "$T/probe.txt" && grep -q "^boot1_small_img_msg=OK$" "$T/probe.txt"'
 check "l3ds-desktop grow 640 scheduled grow.conf"   'grep -q "^boot1_grow_sched_rc=0$" "$T/probe.txt" && grep -q "GROW_MB=640" "$T/probe.txt"'
+check "Horizon clock offset (-3600s) applied once"  'grep -q "^boot1_clock_applied=1$" "$T/probe.txt" && grep -q "^boot1_clock_delta=-3600$" "$T/probe.txt" && grep -q "^boot1_clock_idempotent=OK$" "$T/probe.txt"'
+check "Timezone helper + login shell TZ works"      'grep -q "^boot1_tz_uk=GMT0BST,M3\.5\.0/1,M10\.5\.0$" "$T/probe.txt" && grep -q "^boot1_tz_reset=UTC$" "$T/probe.txt"'
+check "BusyBox ntpd present & hwclock disabled"     'grep -q "^boot1_has_ntpd=YES$" "$T/probe.txt" && grep -q "^boot1_hwclock_disabled=YES$" "$T/probe.txt"'
 check "Boot 2 offline grow expanded ext4 to 640 MB" 'grep -q "^boot2_img_mb=640$" "$T/probe.txt" && grep -q "^boot2_grow_conf_exists=NO$" "$T/probe.txt" && [ "$(sed -n "s/^boot2_root_free_mb=//p" "$T/probe.txt")" -ge 500 ]'
 check "Persistence survived grow + reboot"          'grep -q "^persist_found=persisted-across-reboot$" "$T/probe.txt"'
 check "l3ds-desktop detects WiFi down clearly"      'grep -q "^boot2_wifi_down_rc=1$" "$T/probe.txt" && grep -q "^boot2_wifi_down_msg=OK$" "$T/probe.txt"'

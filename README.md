@@ -44,8 +44,11 @@ In the launcher's first-run setup (and anytime via *Boot → Linux Distro* or
   support. Boots to a normal shell login; install an optional desktop anytime
   over Linux WiFi with `l3ds-desktop icewm` or `l3ds-desktop xfce` (New 3DS),
   check with `l3ds-desktop status`, or return to shell-only with
-  `l3ds-desktop remove`. See [docs/DISTROS.md](docs/DISTROS.md) and
-  [docs/AUDIT.md](docs/AUDIT.md).
+  `l3ds-desktop remove`. Clock syncs from Horizon's read-only User Time Offset
+  (`/linux/clock.txt`, never writing to the raw MCU RTC) and over NTP once WiFi
+  connects; Linux keeps UTC internally (change display timezone via launcher
+  *Boot → Timezone*, `TIMEZONE=` in `config.txt`, or `l3ds-clock tz <TZ>`).
+  See [docs/DISTROS.md](docs/DISTROS.md) and [docs/AUDIT.md](docs/AUDIT.md).
 
 Boot modes (Minimal and Alpine):
 
@@ -156,8 +159,9 @@ python3 test/test_apk_and_ext4.py -v
   times (including `mac80211_hwsim` fake WPA2 AP, redaction, DHCP, ping, SSH).
 * `run-alpine-test.sh`: verifies official Alpine 3.25 `armhf` RSA signatures
   and deps, builds our signed local 3DS APK repo, and boots QEMU ARM11 MPCore
-  twice (first-boot ext4 provisioning + OpenRC + login notice + `l3ds-desktop`
-  checks/install/remove + safe offline `l3ds-alpine-grow` + `apk upgrade --simulate`
+  twice (first-boot ext4 provisioning + OpenRC + login notice + `l3ds-clock`
+  Horizon `-3600s` offset/timezone/NTP + `l3ds-desktop` checks/install/remove +
+  safe offline `l3ds-alpine-grow` + `apk upgrade --simulate`
   + persistence across grow & reboot).
 
 What cannot be tested without real hardware: the 3DS SD/SDIO controllers,

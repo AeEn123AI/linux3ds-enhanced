@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "boot_trace.h"
+#include "clock_sync.h"
 #include "crypto_util.h"
 #include "distro.h"
 #include "dtb_patch.h"
@@ -1388,6 +1389,90 @@ static void test_distro_picker_render(void)
 	free(bot_fb);
 }
 
+static void test_clock_sync_and_tz_settings(void)
+{
+	/* 1. Horizon osGetTime() (ms since 1900-01-01) -> Unix seconds */
+	assert(l3ds_clock_os_ms_to_unix_sec(0ULL) == -1);
+	assert(l3ds_clock_os_ms_to_unix_sec(L3DS_EPOCH_1900_TO_1970_MS - 1ULL) == -1);
+	assert(l3ds_clock_os_ms_to_unix_sec(L3DS_EPOCH_1900_TO_1970_MS) == 0);
+	uint64_t os_2025 = L3DS_EPOCH_1900_TO_1970_MS + 1765812600ULL * 1000ULL + 450ULL;
+	assert(l3ds_clock_os_ms_to_unix_sec(os_2025) == 1765812600LL);
+
+	/* 2. CFG block 0x00030001 little-endian signed 64-bit ms decode (-3600000 ms = -1h) */
+	uint8_t raw_neg1h[8] = { 0x80, 0x11, 0xC9, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+	int64_t dec_neg1h = l3ds_clock_decode_le64(raw_neg1h);
+	assert(dec_neg1h == -3600000LL);
+	bool ok = false;
+	assert(l3ds_clock_offset_ms_to_sec(dec_neg1h, &ok) == -3600LL && ok);
+	assert(l3ds_clock_offset_ms_to_sec(-3600600LL, &ok) == -3601LL && ok);
+	assert(l3ds_clock_offset_ms_to_sec(3600400LL, &ok) == 3600LL && ok);
+	assert(l3ds_clock_offset_ms_to_sec(3600500LL, &ok) == 3601LL && ok);
+	assert(l3ds_clock_offset_ms_to_sec(L3DS_CLOCK_MAX_ABS_OFFSET_MS + 1000LL, &ok) == 0 && !ok);
+
+	/* 3. Format and atomically write /linux/clock.txt */
+	char td[128];
+	make_tmpdir(td);
+	L3dsClockSnapshot snap;
+	memset(&snap, 0, sizeof(snap));
+	snap.valid = true;
+	snap.horizon_epoch = 1765812600LL;
+	snap.offset_valid = true;
+	snap.offset_ms = -3600000LL;
+	snap.offset_sec = -3600LL;
+	assert(l3ds_clock_write_sd(td, &snap) == 0);
+	char cpath[200];
+	snprintf(cpath, sizeof(cpath), "%s/clock.txt", td);
+	char *ct = read_str(cpath);
+	assert(ct != NULL);
+	assert(strstr(ct, "HORIZON_EPOCH=1765812600\n") != NULL);
+	assert(strstr(ct, "RTC_OFFSET_SEC=-3600\n") != NULL);
+	assert(strstr(ct, "RTC_OFFSET_VALID=1\n") != NULL);
+	free(ct);
+
+	/* 4. Timezone sanitization + display label + settings roundtrip */
+	char tz[64];
+	l3ds_sanitize_timezone("", tz, sizeof(tz));
+	assert(strcmp(tz, "UTC") == 0);
+	l3ds_sanitize_timezone("../etc/passwd", tz, sizeof(tz));
+	assert(strcmp(tz, "UTC") == 0);
+	l3ds_sanitize_timezone("/etc/localtime", tz, sizeof(tz));
+	assert(strcmp(tz, "UTC") == 0);
+	l3ds_sanitize_timezone(" GMT0BST,M3.5.0/1,M10.5.0\r\n", tz, sizeof(tz));
+	assert(strcmp(tz, "GMT0BST,M3.5.0/1,M10.5.0") == 0);
+	assert(strcmp(l3ds_tz_display_label(tz), "UK (GMT/BST)") == 0);
+
+	L3dsSettings s, s2;
+	l3ds_settings_defaults(&s);
+	assert(strcmp(s.timezone, "UTC") == 0);
+	assert(s.ntp_enable == true);
+	snprintf(s.timezone, sizeof(s.timezone), "GMT0BST,M3.5.0/1,M10.5.0");
+	s.ntp_enable = false;
+
+	char ini_p[200], cfg_p[200];
+	snprintf(ini_p, sizeof(ini_p), "%s/launcher.ini", td);
+	snprintf(cfg_p, sizeof(cfg_p), "%s/config.txt", td);
+	assert(l3ds_settings_save_ini(&s, ini_p) == 0);
+	assert(l3ds_settings_export_config_txt(&s, NULL, cfg_p) == 0);
+
+	char *cfg_txt = read_str(cfg_p);
+	assert(strstr(cfg_txt, "TIMEZONE=GMT0BST,M3.5.0/1,M10.5.0\n") != NULL);
+	assert(strstr(cfg_txt, "NTP_ENABLE=0\n") != NULL);
+	free(cfg_txt);
+
+	assert(l3ds_settings_load(&s2, ini_p, cfg_p) == 0);
+	assert(strcmp(s2.timezone, "GMT0BST,M3.5.0/1,M10.5.0") == 0);
+	assert(s2.ntp_enable == false);
+
+	/* Also verify config.txt-only load (no launcher.ini yet) */
+	assert(l3ds_settings_load(&s2, NULL, cfg_p) == 0);
+	assert(strcmp(s2.timezone, "GMT0BST,M3.5.0/1,M10.5.0") == 0);
+	assert(s2.ntp_enable == false);
+
+	char cmd[200];
+	snprintf(cmd, sizeof(cmd), "rm -rf '%s'", td);
+	assert(system(cmd) == 0);
+}
+
 int main(void)
 {
 	printf("Running linux3ds-enhanced launcher host unit tests...\n");
@@ -1408,6 +1493,7 @@ int main(void)
 	RUN_TEST(test_downloader_resume_retry_and_sha256);
 	RUN_TEST(test_apk_sig_verify_solver_and_alpine_download);
 	RUN_TEST(test_distro_picker_render);
+	RUN_TEST(test_clock_sync_and_tz_settings);
 	printf("All %d launcher core test suites PASSED.\n", g_pass);
 	return 0;
 }
