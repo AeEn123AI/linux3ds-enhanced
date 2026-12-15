@@ -41,5 +41,4 @@ ROOT_PASSWORD=
 # Root filesystem distro: minimal (built-in Buildroot initramfs, offline)
 # or alpine (loop-mounted ext4 image /linux/alpine/rootfs.img)
 DISTRO=minimal
-ALPINE_PROFILE=console
 ALPINE_IMG=alpine/rootfs.img

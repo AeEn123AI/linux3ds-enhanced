@@ -607,12 +607,10 @@ L3dsDlStatus l3ds_alpine_download(const L3dsNetTransport *tr,
 	if (l3ds_distro_check_space(sd_root, id, 0, reusable, &sc, err, err_cap) != 0)
 		return L3DS_DL_ERR;
 
-	char stage_dir[280], main_dir[320], comm_dir[320];
+	char stage_dir[280], main_dir[320];
 	snprintf(stage_dir, sizeof(stage_dir), "%s/alpine/stage", linux_dir);
 	snprintf(main_dir, sizeof(main_dir), "%s/repo/main/%s", stage_dir, L3DS_ALPINE_ARCH);
-	snprintf(comm_dir, sizeof(comm_dir), "%s/repo/community/%s", stage_dir, L3DS_ALPINE_ARCH);
-	if (l3ds_mkdir_p(main_dir) != 0 ||
-	    (di->needs_community_repo && l3ds_mkdir_p(comm_dir) != 0)) {
+	if (l3ds_mkdir_p(main_dir) != 0) {
 		if (err) snprintf(err, err_cap, "cannot create /linux/alpine/stage on SD");
 		return L3DS_DL_ERR;
 	}
@@ -683,14 +681,12 @@ L3dsDlStatus l3ds_alpine_download(const L3dsNetTransport *tr,
 		return st;
 	prog.overall_done += rel.size;
 
-	/* 4. Download & RSA-verify main (and community) APKINDEX.tar.gz */
-	char main_idx_path[340], comm_idx_path[340];
-	char main_idx_sha[65] = {0}, comm_idx_sha[65] = {0};
+	/* 4. Download & RSA-verify main APKINDEX.tar.gz */
+	char main_idx_path[340];
+	char main_idx_sha[65] = {0};
 	snprintf(main_idx_path, sizeof(main_idx_path), "%s/APKINDEX.tar.gz", main_dir);
-	comm_idx_path[0] = '\0';
 
-	int idx_total = di->needs_community_repo ? 2 : 1;
-	if (!emit_phase(cb, &prog, cb_ud, "3/5 Fetching signed package index", "main/APKINDEX.tar.gz", 1, idx_total))
+	if (!emit_phase(cb, &prog, cb_ud, "3/5 Fetching signed package index", "main/APKINDEX.tar.gz", 1, 1))
 		return L3DS_DL_CANCELLED;
 
 	if (l3ds_distro_url_apkindex(mirror, branch, "main", url, sizeof(url)) != 0)
@@ -711,37 +707,12 @@ L3dsDlStatus l3ds_alpine_download(const L3dsNetTransport *tr,
 			return L3DS_DL_ERR;
 	}
 
-	if (di->needs_community_repo) {
-		snprintf(comm_idx_path, sizeof(comm_idx_path), "%s/APKINDEX.tar.gz", comm_dir);
-		if (!emit_phase(cb, &prog, cb_ud, "3/5 Fetching signed package index",
-				"community/APKINDEX.tar.gz", 2, idx_total))
-			return L3DS_DL_CANCELLED;
-		if (l3ds_distro_url_apkindex(mirror, branch, "community", url, sizeof(url)) != 0)
-			return L3DS_DL_ERR;
-		if (l3ds_apk_verify_index_file(comm_idx_path, keys_dir, NULL, 0) != 0) {
-			(void)remove(comm_idx_path);
-			st = l3ds_dl_file_with_transport(tr, url, ca_bundle_path, comm_idx_path,
-							 0, NULL, comm_idx_sha, cb, &prog, cb_ud, err, err_cap);
-			if (st != L3DS_DL_OK)
-				return st;
-			if (l3ds_apk_verify_index_file(comm_idx_path, keys_dir, err, err_cap) != 0) {
-				(void)remove(comm_idx_path);
-				return L3DS_DL_ERR;
-			}
-		} else {
-			if (l3ds_sha256_file(comm_idx_path, comm_idx_sha, NULL) != 0)
-				return L3DS_DL_ERR;
-		}
-	}
-
-	/* 5. Solve package dependency closure from verified APKINDEX(es) */
-	if (!emit_phase(cb, &prog, cb_ud, "4/5 Resolving dependencies", di->alpine_profile, 1, 1))
+	/* 5. Solve package dependency closure from verified APKINDEX */
+	if (!emit_phase(cb, &prog, cb_ud, "4/5 Resolving dependencies", "base packages", 1, 1))
 		return L3DS_DL_CANCELLED;
 
 	L3dsApkPlan plan;
-	if (l3ds_alpine_solve_deps(main_idx_path,
-				   comm_idx_path[0] ? comm_idx_path : NULL,
-				   mini_path, id, &plan, err, err_cap) != 0)
+	if (l3ds_alpine_solve_deps(main_idx_path, mini_path, &plan, err, err_cap) != 0)
 		return L3DS_DL_ERR;
 
 	/* Exact SD free-space check subtracting packages already verified on SD */
@@ -827,10 +798,8 @@ L3dsDlStatus l3ds_alpine_download(const L3dsNetTransport *tr,
 	}
 
 	/* 7. Atomically write stage/SHA256SUMS and stage/install.conf */
-	if (l3ds_alpine_write_stage_meta(stage_dir, id, mirror, branch, &rel,
-					 main_idx_sha,
-					 comm_idx_sha[0] ? comm_idx_sha : NULL,
-					 &plan, err, err_cap) != 0) {
+	if (l3ds_alpine_write_stage_meta(stage_dir, mirror, branch, &rel,
+					 main_idx_sha, &plan, err, err_cap) != 0) {
 		l3ds_apk_plan_free(&plan);
 		return L3DS_DL_ERR;
 	}

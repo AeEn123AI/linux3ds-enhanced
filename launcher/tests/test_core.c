@@ -795,7 +795,8 @@ static void test_nwm_read_all_strategy(void)
 
 static void test_distro_urls_and_yaml(void)
 {
-	/* Catalog invariants */
+	/* Catalog invariants (only Minimal and Alpine) */
+	assert(L3DS_DISTRO_COUNT == 2);
 	for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
 		const L3dsDistroInfo *di = l3ds_distro_info((L3dsDistroId)i);
 		assert(di->id == (L3dsDistroId)i);
@@ -805,12 +806,26 @@ static void test_distro_urls_and_yaml(void)
 		       di->sd_req_label[0] && di->dl_req_label[0]);
 	}
 	assert(!l3ds_distro_info(L3DS_DISTRO_MINIMAL)->needs_network);
-	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE_CONSOLE));
-	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE_ICEWM));
-	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE_XFCE));
+	assert(l3ds_distro_info(L3DS_DISTRO_ALPINE)->needs_network);
+	assert(l3ds_distro_info(L3DS_DISTRO_ALPINE)->img_mb == 1024u);
+	assert(l3ds_distro_is_alpine(L3DS_DISTRO_ALPINE));
 	assert(!l3ds_distro_is_alpine(L3DS_DISTRO_MINIMAL));
 
-	/* Settings INI + config.txt roundtrip */
+	/* Legacy values from older builds must map cleanly to Alpine and never crash */
+	assert(l3ds_distro_parse("alpine") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("alpine-console") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("alpine-icewm") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("alpine-xfce") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("icewm") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("xfce") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("console") == L3DS_DISTRO_ALPINE);
+	assert(l3ds_distro_parse("minimal") == L3DS_DISTRO_MINIMAL);
+	assert(l3ds_distro_parse("unknown") == L3DS_DISTRO_MINIMAL);
+	assert(l3ds_distro_parse(NULL) == L3DS_DISTRO_MINIMAL);
+	assert(l3ds_distro_info((L3dsDistroId)2)->id == L3DS_DISTRO_MINIMAL);
+	assert(l3ds_distro_info((L3dsDistroId)99)->id == L3DS_DISTRO_MINIMAL);
+
+	/* Settings INI + config.txt roundtrip (including legacy saved files) */
 	char dir[128];
 	make_tmpdir(dir);
 	char ini[256], cfg[256];
@@ -818,21 +833,34 @@ static void test_distro_urls_and_yaml(void)
 	snprintf(cfg, sizeof(cfg), "%s/config.txt", dir);
 	L3dsSettings s, r;
 	l3ds_settings_defaults(&s);
-	s.distro = L3DS_DISTRO_ALPINE_XFCE;
+	s.distro = L3DS_DISTRO_ALPINE;
 	assert(l3ds_settings_save_ini(&s, ini) == 0);
 	l3ds_settings_defaults(&r);
 	assert(l3ds_settings_load(&r, ini, NULL) == 0);
-	assert(r.distro == L3DS_DISTRO_ALPINE_XFCE);
+	assert(r.distro == L3DS_DISTRO_ALPINE);
 	assert(l3ds_settings_export_config_txt(&s, NULL, cfg) == 0);
 	char *ctxt = read_str(cfg);
 	assert(strstr(ctxt, "DISTRO=alpine\n") != NULL);
-	assert(strstr(ctxt, "ALPINE_PROFILE=xfce\n") != NULL);
 	assert(strstr(ctxt, "ALPINE_IMG=alpine/rootfs.img\n") != NULL);
+	assert(strstr(ctxt, "ALPINE_PROFILE=") == NULL);
 	free(ctxt);
-	/* Loading from config.txt alone also recovers Alpine + profile */
+	/* Loading from config.txt alone also recovers Alpine */
 	l3ds_settings_defaults(&r);
 	assert(l3ds_settings_load(&r, NULL, cfg) == 0);
-	assert(r.distro == L3DS_DISTRO_ALPINE_XFCE);
+	assert(r.distro == L3DS_DISTRO_ALPINE);
+
+	/* Legacy launcher.ini + config.txt that chose removed IceWM/XFCE options */
+	write_str(ini, "[boot]\ndistro=alpine-xfce\n");
+	write_str(cfg, "DISTRO=alpine\nALPINE_PROFILE=xfce\nALPINE_IMG=alpine/rootfs.img\n");
+	l3ds_settings_defaults(&r);
+	assert(l3ds_settings_load(&r, ini, cfg) == 0);
+	assert(r.distro == L3DS_DISTRO_ALPINE);
+
+	write_str(ini, "[boot]\ndistro=alpine-icewm\n");
+	write_str(cfg, "DISTRO=alpine\nALPINE_PROFILE=icewm\n");
+	l3ds_settings_defaults(&r);
+	assert(l3ds_settings_load(&r, ini, cfg) == 0);
+	assert(r.distro == L3DS_DISTRO_ALPINE);
 
 	/* Strict HTTPS URL / mirror / branch / filename validation */
 	assert(l3ds_distro_mirror_valid("https://dl-cdn.alpinelinux.org/alpine"));
@@ -862,10 +890,14 @@ static void test_distro_urls_and_yaml(void)
 					"main", url, sizeof(url)) == 0);
 	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/armhf/APKINDEX.tar.gz") == 0);
 	assert(l3ds_distro_url_apkindex("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+					"community", url, sizeof(url)) != 0);
+	assert(l3ds_distro_url_apkindex("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
 					"testing", url, sizeof(url)) != 0);
 	assert(l3ds_distro_url_apk("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
-				   "community", "xfwm4", "4.20.0-r1", url, sizeof(url)) == 0);
-	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/community/armhf/xfwm4-4.20.0-r1.apk") == 0);
+				   "main", "iw", "6.17-r0", url, sizeof(url)) == 0);
+	assert(strcmp(url, "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/armhf/iw-6.17-r0.apk") == 0);
+	assert(l3ds_distro_url_apk("https://dl-cdn.alpinelinux.org/alpine", "v3.25",
+				   "community", "xfwm4", "4.20.0-r1", url, sizeof(url)) != 0);
 
 	/* latest-releases.yaml parsing */
 	const char *yaml =
@@ -1277,8 +1309,7 @@ static void test_apk_sig_verify_solver_and_alpine_download(void)
 	snprintf(mini_path, sizeof(mini_path),
 		 "%s/v3.25/releases/armhf/alpine-minirootfs-3.25.0-armhf.tar.gz", srv_root);
 	L3dsApkPlan plan;
-	assert(l3ds_alpine_solve_deps(idx_path, NULL, mini_path,
-				      L3DS_DISTRO_ALPINE_CONSOLE, &plan, err, sizeof(err)) == 0);
+	assert(l3ds_alpine_solve_deps(idx_path, mini_path, &plan, err, sizeof(err)) == 0);
 	assert(plan.count == 11);
 	bool saw_libnl3 = false, saw_musl = false, saw_wpa_rc = false, saw_doc = false;
 	for (size_t i = 0; i < plan.count; i++) {
@@ -1294,7 +1325,7 @@ static void test_apk_sig_verify_solver_and_alpine_download(void)
 	MockMirrorCtx mm = { srv_root, 0, 6 }; /* cancel partway through packages */
 	L3dsNetTransport tr = { mock_mirror_fetch, &mm };
 	L3dsDlStatus dlrc = l3ds_alpine_download(&tr, sd_root, linux_dir, ca, keys_dir,
-						 L3DS_DISTRO_ALPINE_CONSOLE,
+						 L3DS_DISTRO_ALPINE,
 						 "https://mock.local/alpine", "v3.25",
 						 false, NULL, NULL, err, sizeof(err));
 	if (dlrc != L3DS_DL_CANCELLED)
@@ -1308,7 +1339,7 @@ static void test_apk_sig_verify_solver_and_alpine_download(void)
 	mm.cancel_after = 0;
 	mm.requests = 0;
 	assert(l3ds_alpine_download(&tr, sd_root, linux_dir, ca, keys_dir,
-				    L3DS_DISTRO_ALPINE_CONSOLE,
+				    L3DS_DISTRO_ALPINE,
 				    "https://mock.local/alpine", "v3.25",
 				    false, NULL, NULL, err, sizeof(err)) == L3DS_DL_OK);
 	/* latest-releases.yaml (1) + remaining packages (< 14 total requests!) */
@@ -1347,7 +1378,9 @@ static void test_distro_picker_render(void)
 	app.is_new3ds = false;
 	app.sd_free_bytes = 128ULL * 1024ULL * 1024ULL;
 	app.alpine.stage_partial = true;
-	l3ds_ui_render_distro_picker(&app, L3DS_DISTRO_ALPINE_XFCE, false, &top, &bot);
+	l3ds_ui_render_distro_picker(&app, L3DS_DISTRO_ALPINE, false, &top, &bot);
+	/* Out-of-range selected index (e.g. legacy state) must clamp safely */
+	l3ds_ui_render_distro_picker(&app, 3, false, &top, &bot);
 	l3ds_ui_render_main(&app, L3DS_TAB_BOOT, 0, 0, &top, &bot);
 	l3ds_ui_render_main(&app, L3DS_TAB_TOOLS, 0, 0, &top, &bot);
 

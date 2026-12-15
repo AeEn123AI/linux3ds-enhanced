@@ -23,18 +23,15 @@
 #define L3DS_SD_HEADROOM_MB        64u
 
 typedef enum {
-	L3DS_DISTRO_MINIMAL = 0,        /* Built-in Buildroot initramfs (offline) */
-	L3DS_DISTRO_ALPINE_CONSOLE = 1, /* Alpine armhf ext4: console + WiFi + SSH + OSK */
-	L3DS_DISTRO_ALPINE_ICEWM = 2,   /* Alpine armhf ext4: + Xvfb + IceWM + NetSurf */
-	L3DS_DISTRO_ALPINE_XFCE = 3,    /* Alpine armhf ext4: + Xvfb + Xfce 4.20 + NetSurf */
-	L3DS_DISTRO_COUNT = 4
+	L3DS_DISTRO_MINIMAL = 0, /* Built-in Buildroot initramfs (offline) */
+	L3DS_DISTRO_ALPINE  = 1, /* Alpine armhf ext4: shell + apk, WiFi, SSH, OSK */
+	L3DS_DISTRO_COUNT   = 2
 } L3dsDistroId;
 
 typedef struct {
 	L3dsDistroId id;
-	const char *ini_key;         /* saved in launcher.ini */
+	const char *ini_key;         /* saved in launcher.ini ("minimal" or "alpine") */
 	const char *config_distro;   /* "minimal" or "alpine" for config.txt */
-	const char *alpine_profile;  /* "", "console", "icewm", "xfce" */
 	const char *name;            /* short menu label */
 	const char *tagline;         /* one-line summary */
 	const char *hw_support;      /* Old/New 3DS support string */
@@ -44,8 +41,6 @@ typedef struct {
 	uint32_t img_mb;             /* ext4 image size in MiB (0 for minimal) */
 	uint32_t est_dl_mb;          /* approximate download size in MiB */
 	bool needs_network;
-	bool needs_community_repo;
-	bool n3ds_only_desktop;      /* true if desktop needs 256 MB (New 3DS) */
 } L3dsDistroInfo;
 
 /* Lookup distro metadata (clamps out-of-range id to L3DS_DISTRO_MINIMAL). */
@@ -145,29 +140,24 @@ typedef struct {
 
 void l3ds_apk_plan_free(L3dsApkPlan *plan);
 
-/* Root packages requested for each Alpine profile (NULL-terminated array). */
-const char *const *l3ds_alpine_profile_roots(L3dsDistroId id, size_t *count_out);
+/* Root packages requested for the base Alpine install (NULL-terminated array). */
+const char *const *l3ds_alpine_base_roots(size_t *count_out);
 
-/* Resolve full transitive dependency closure from signed main (and optional
- * community) APKINDEX.tar.gz files, excluding packages already installed in
- * `minirootfs_tgz_path` (reads lib/apk/db/installed from the verified tarball).
- * Returns 0 on success, -1 on error. */
+/* Resolve full transitive dependency closure from signed main APKINDEX.tar.gz,
+ * excluding packages already installed in `minirootfs_tgz` (reads
+ * lib/apk/db/installed from the verified tarball). Returns 0 on success, -1 on error. */
 int l3ds_alpine_solve_deps(const char *main_index_tgz,
-			   const char *comm_index_tgz,
 			   const char *minirootfs_tgz,
-			   L3dsDistroId id,
 			   L3dsApkPlan *plan,
 			   char *err, size_t err_cap);
 
 /* Write stage/SHA256SUMS and stage/install.conf atomically for initramfs
  * first-boot provisioning. */
 int l3ds_alpine_write_stage_meta(const char *stage_dir,
-				 L3dsDistroId id,
 				 const char *mirror,
 				 const char *branch,
 				 const L3dsAlpineRelease *rel,
 				 const char *main_index_sha256,
-				 const char *comm_index_sha256,
 				 const L3dsApkPlan *plan,
 				 char *err, size_t err_cap);
 

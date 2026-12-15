@@ -38,7 +38,6 @@ static const L3dsDistroInfo k_distros[L3DS_DISTRO_COUNT] = {
 		.id = L3DS_DISTRO_MINIMAL,
 		.ini_key = "minimal",
 		.config_distro = "minimal",
-		.alpine_profile = "",
 		.name = "Minimal (Buildroot)",
 		.tagline = "Built-in initramfs + squashfs (works offline)",
 		.hw_support = "Old 3DS & New 3DS",
@@ -48,59 +47,20 @@ static const L3dsDistroInfo k_distros[L3DS_DISTRO_COUNT] = {
 		.img_mb = 0,
 		.est_dl_mb = 0,
 		.needs_network = false,
-		.needs_community_repo = false,
-		.n3ds_only_desktop = false,
 	},
 	{
-		.id = L3DS_DISTRO_ALPINE_CONSOLE,
-		.ini_key = "alpine-console",
+		.id = L3DS_DISTRO_ALPINE,
+		.ini_key = "alpine",
 		.config_distro = "alpine",
-		.alpine_profile = "console",
-		.name = "Alpine Linux (Console)",
-		.tagline = "armhf ext4 image, apk, OpenRC, WiFi, SSH, OSK",
+		.name = "Alpine Linux",
+		.tagline = "armhf ext4, apk, OpenRC, WiFi, SSH, OSK (GUI optional)",
 		.hw_support = "Old 3DS & New 3DS",
-		.ram_req = "128 MB+ (~15 MB idle)",
-		.sd_req_label = "~580 MB (512 MB ext4)",
+		.ram_req = "128 MB+ (Desktop: N3DS 256 MB)",
+		.sd_req_label = "~1.1 GB (1024 MB ext4)",
 		.dl_req_label = "~8 MB (HTTPS)",
-		.img_mb = 512,
+		.img_mb = 1024,
 		.est_dl_mb = 10,
 		.needs_network = true,
-		.needs_community_repo = false,
-		.n3ds_only_desktop = false,
-	},
-	{
-		.id = L3DS_DISTRO_ALPINE_ICEWM,
-		.ini_key = "alpine-icewm",
-		.config_distro = "alpine",
-		.alpine_profile = "icewm",
-		.name = "Alpine Linux (IceWM)",
-		.tagline = "armhf ext4 + apk + IceWM + Thunar + NetSurf",
-		.hw_support = "New 3DS rec. (O3DS console)",
-		.ram_req = "256 MB rec. (~28 MB idle)",
-		.sd_req_label = "~1.2 GB (1024 MB ext4)",
-		.dl_req_label = "~125 MB (HTTPS)",
-		.img_mb = 1024,
-		.est_dl_mb = 130,
-		.needs_network = true,
-		.needs_community_repo = true,
-		.n3ds_only_desktop = true,
-	},
-	{
-		.id = L3DS_DISTRO_ALPINE_XFCE,
-		.ini_key = "alpine-xfce",
-		.config_distro = "alpine",
-		.alpine_profile = "xfce",
-		.name = "Alpine Linux (XFCE)",
-		.tagline = "armhf ext4 + apk + Xfce 4.20 + Thunar + NetSurf",
-		.hw_support = "New 3DS / New 2DS only",
-		.ram_req = "256 MB (~39 MB idle)",
-		.sd_req_label = "~1.2 GB (1024 MB ext4)",
-		.dl_req_label = "~128 MB (HTTPS)",
-		.img_mb = 1024,
-		.est_dl_mb = 135,
-		.needs_network = true,
-		.needs_community_repo = true,
-		.n3ds_only_desktop = true,
 	},
 };
 
@@ -115,21 +75,20 @@ L3dsDistroId l3ds_distro_parse(const char *s)
 {
 	if (!s || !*s)
 		return L3DS_DISTRO_MINIMAL;
-	if (strcasecmp(s, "alpine-console") == 0 || strcasecmp(s, "alpine") == 0 ||
-	    strcasecmp(s, "console") == 0)
-		return L3DS_DISTRO_ALPINE_CONSOLE;
-	if (strcasecmp(s, "alpine-icewm") == 0 || strcasecmp(s, "icewm") == 0)
-		return L3DS_DISTRO_ALPINE_ICEWM;
-	if (strcasecmp(s, "alpine-xfce") == 0 || strcasecmp(s, "xfce") == 0)
-		return L3DS_DISTRO_ALPINE_XFCE;
+	/* Map current "alpine" and legacy "alpine-console"/"alpine-icewm"/"alpine-xfce"
+	 * values from older launcher builds safely onto L3DS_DISTRO_ALPINE. */
+	if (strcasecmp(s, "alpine") == 0 ||
+	    strncasecmp(s, "alpine-", 7) == 0 ||
+	    strcasecmp(s, "console") == 0 ||
+	    strcasecmp(s, "icewm") == 0 ||
+	    strcasecmp(s, "xfce") == 0)
+		return L3DS_DISTRO_ALPINE;
 	return L3DS_DISTRO_MINIMAL;
 }
 
 bool l3ds_distro_is_alpine(L3dsDistroId id)
 {
-	return id == L3DS_DISTRO_ALPINE_CONSOLE ||
-	       id == L3DS_DISTRO_ALPINE_ICEWM ||
-	       id == L3DS_DISTRO_ALPINE_XFCE;
+	return id == L3DS_DISTRO_ALPINE;
 }
 
 /* =========================================================================
@@ -193,7 +152,7 @@ bool l3ds_distro_filename_safe(const char *name)
 
 static bool repo_valid(const char *repo)
 {
-	return repo && (strcmp(repo, "main") == 0 || strcmp(repo, "community") == 0);
+	return repo && strcmp(repo, "main") == 0;
 }
 
 static void strip_trailing_slash(const char *in, char *out, size_t cap)
@@ -1053,10 +1012,10 @@ out:
 }
 
 /* =========================================================================
- * Profile package lists & streaming APKINDEX dependency solver
+ * Base Alpine package list & streaming APKINDEX dependency solver
  * ========================================================================= */
 
-static const char *const k_roots_console[] = {
+static const char *const k_roots_alpine[] = {
 	"openrc", "busybox-openrc",
 	"wpa_supplicant", "iw", "wireless-regdb",
 	"dropbear", "dropbear-openrc",
@@ -1064,45 +1023,14 @@ static const char *const k_roots_console[] = {
 	NULL
 };
 
-static const char *const k_roots_icewm[] = {
-	"openrc", "busybox-openrc",
-	"wpa_supplicant", "iw", "wireless-regdb",
-	"dropbear", "dropbear-openrc",
-	"ca-certificates", "e2fsprogs",
-	"xvfb", "xkbcomp", "xprop", "dbus", "dbus-x11",
-	"icewm", "xterm", "font-dejavu",
-	"gtk+3.0", "thunar", "hicolor-icon-theme",
-	"libxtst", "libxdamage", "libxfixes",
-	"netsurf",
-	NULL
-};
-
-static const char *const k_roots_xfce[] = {
-	"openrc", "busybox-openrc",
-	"wpa_supplicant", "iw", "wireless-regdb",
-	"dropbear", "dropbear-openrc",
-	"ca-certificates", "e2fsprogs",
-	"xvfb", "xkbcomp", "xprop", "dbus", "dbus-x11",
-	"xfwm4", "xfce4-panel", "xfdesktop", "xfce4-settings",
-	"thunar", "xterm", "font-dejavu", "adwaita-icon-theme",
-	"libxtst", "libxdamage", "libxfixes",
-	"netsurf",
-	NULL
-};
-
-const char *const *l3ds_alpine_profile_roots(L3dsDistroId id, size_t *count_out)
+const char *const *l3ds_alpine_base_roots(size_t *count_out)
 {
-	const char *const *arr = k_roots_console;
-	if (id == L3DS_DISTRO_ALPINE_ICEWM)
-		arr = k_roots_icewm;
-	else if (id == L3DS_DISTRO_ALPINE_XFCE)
-		arr = k_roots_xfce;
 	if (count_out) {
 		size_t n = 0;
-		while (arr[n]) n++;
+		while (k_roots_alpine[n]) n++;
 		*count_out = n;
 	}
-	return arr;
+	return k_roots_alpine;
 }
 
 void l3ds_apk_plan_free(L3dsApkPlan *plan)
@@ -1742,9 +1670,7 @@ static int plan_push(L3dsApkPlan *plan, const ApkDb *db, int32_t pi)
 }
 
 int l3ds_alpine_solve_deps(const char *main_index_tgz,
-			   const char *comm_index_tgz,
 			   const char *minirootfs_tgz,
-			   L3dsDistroId id,
 			   L3dsApkPlan *plan,
 			   char *err, size_t err_cap)
 {
@@ -1775,20 +1701,6 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
 		return -1;
 	}
 	idx_commit(ps);
-
-	/* Load community APKINDEX if provided */
-	if (comm_index_tgz && *comm_index_tgz) {
-		ps->repo = 1;
-		ps->llen = 0;
-		idx_reset_cur(ps);
-		if (stream_targz_member(comm_index_tgz, 1, "APKINDEX", idx_tar_cb, ps) != 0 || ps->failed) {
-			free(ps);
-			apkdb_free(&db);
-			if (err) snprintf(err, err_cap, "failed parsing community APKINDEX.tar.gz");
-			return -1;
-		}
-		idx_commit(ps);
-	}
 	free(ps);
 
 	/* Mark packages already installed inside minirootfs.tar.gz */
@@ -1820,7 +1732,7 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
 	}
 
 	size_t nroots = 0;
-	const char *const *roots = l3ds_alpine_profile_roots(id, &nroots);
+	const char *const *roots = l3ds_alpine_base_roots(&nroots);
 	for (size_t i = 0; i < nroots; i++) {
 		bool sat = false;
 		int32_t pi = pick_provider(&db, roots[i], strlen(roots[i]), &sat);
@@ -1932,18 +1844,16 @@ int l3ds_alpine_solve_deps(const char *main_index_tgz,
  * ========================================================================= */
 
 int l3ds_alpine_write_stage_meta(const char *stage_dir,
-				 L3dsDistroId id,
 				 const char *mirror,
 				 const char *branch,
 				 const L3dsAlpineRelease *rel,
 				 const char *main_index_sha256,
-				 const char *comm_index_sha256,
 				 const L3dsApkPlan *plan,
 				 char *err, size_t err_cap)
 {
 	if (!stage_dir || !rel || !plan || !main_index_sha256)
 		return -1;
-	const L3dsDistroInfo *di = l3ds_distro_info(id);
+	const L3dsDistroInfo *di = l3ds_distro_info(L3DS_DISTRO_ALPINE);
 
 	/* 1. Build SHA256SUMS covering every staged file */
 	size_t cap = (plan->count + 8u) * 160u;
@@ -1958,11 +1868,6 @@ int l3ds_alpine_write_stage_meta(const char *stage_dir,
 	w = snprintf(sums + pos, cap - pos, "%s  repo/main/%s/APKINDEX.tar.gz\n",
 		     main_index_sha256, L3DS_ALPINE_ARCH);
 	if (w > 0) pos += (size_t)w;
-	if (comm_index_sha256 && *comm_index_sha256) {
-		w = snprintf(sums + pos, cap - pos, "%s  repo/community/%s/APKINDEX.tar.gz\n",
-			     comm_index_sha256, L3DS_ALPINE_ARCH);
-		if (w > 0) pos += (size_t)w;
-	}
 	for (size_t i = 0; i < plan->count; i++) {
 		const L3dsApkPlanItem *it = &plan->items[i];
 		if (!is_hex64(it->sha256)) {
@@ -1990,7 +1895,7 @@ int l3ds_alpine_write_stage_meta(const char *stage_dir,
 
 	/* 2. Build root package list for install.conf */
 	size_t nroots = 0;
-	const char *const *roots = l3ds_alpine_profile_roots(id, &nroots);
+	const char *const *roots = l3ds_alpine_base_roots(&nroots);
 	char pkglist[768] = {0};
 	size_t ppos = 0;
 	for (size_t i = 0; i < nroots; i++) {
@@ -2004,7 +1909,7 @@ int l3ds_alpine_write_stage_meta(const char *stage_dir,
 	int cl = snprintf(
 		conf, sizeof(conf),
 		"# linux3ds-enhanced Alpine Linux staging manifest\n"
-		"PROFILE=%s\n"
+		"PROFILE=console\n"
 		"ALPINE_BRANCH=%s\n"
 		"ALPINE_VERSION=%s\n"
 		"MIRROR=%s\n"
@@ -2013,7 +1918,6 @@ int l3ds_alpine_write_stage_meta(const char *stage_dir,
 		"MINIROOTFS_FILE=minirootfs.tar.gz\n"
 		"MINIROOTFS_SHA256=%s\n"
 		"PACKAGES=%s\n",
-		di->alpine_profile,
 		branch,
 		rel->version[0] ? rel->version : branch,
 		mirror,

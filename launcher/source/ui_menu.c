@@ -135,12 +135,8 @@ static void get_item_text(const L3dsAppState *app, L3dsMenuTab tab, int idx,
 		}
 	} else if (tab == L3DS_TAB_BOOT && idx == 0) {
 		snprintf(label, lcap, "Linux Distro");
-		if (s->distro == L3DS_DISTRO_ALPINE_CONSOLE)
-			snprintf(val, vcap, "Alpine Console >");
-		else if (s->distro == L3DS_DISTRO_ALPINE_ICEWM)
-			snprintf(val, vcap, "Alpine IceWM >");
-		else if (s->distro == L3DS_DISTRO_ALPINE_XFCE)
-			snprintf(val, vcap, "Alpine XFCE >");
+		if (s->distro == L3DS_DISTRO_ALPINE)
+			snprintf(val, vcap, "Alpine Linux >");
 		else
 			snprintf(val, vcap, "Minimal (offl) >");
 		*val_col = l3ds_distro_is_alpine(s->distro) ? COL_SKY : COL_EMERALD_LT;
@@ -798,11 +794,8 @@ void l3ds_ui_render_distro_picker(const L3dsAppState *app, int selected,
 	snprintf(line, sizeof(line), "RAM required  : %s", di->ram_req);
 	ui_draw_text_clip(top, 22, 120, 356, L3DS_FONT_SM, COL_TEXT_SUB, line);
 
-	bool hw_warn = di->n3ds_only_desktop && !app->is_new3ds;
-	snprintf(line, sizeof(line), "3DS support   : %s%s",
-		 di->hw_support, hw_warn ? "  [O3DS!]" : "");
-	ui_draw_text_clip(top, 22, 136, 356, L3DS_FONT_SM,
-			  hw_warn ? COL_AMBER : COL_EMERALD_LT, line);
+	snprintf(line, sizeof(line), "3DS support   : %s", di->hw_support);
+	ui_draw_text_clip(top, 22, 136, 356, L3DS_FONT_SM, COL_EMERALD_LT, line);
 
 	ui_draw_hline(top, 20, 154, 360, COL_BORDER);
 	if (alpine_sel) {
@@ -822,7 +815,7 @@ void l3ds_ui_render_distro_picker(const L3dsAppState *app, int selected,
 		}
 		ui_draw_text_clip(top, 22, 177, 356, L3DS_FONT_SM, st_col, st_txt);
 		ui_draw_text_clip(top, 22, 193, 356, L3DS_FONT_SM, COL_TEXT_MUTED,
-				  "Includes 3DS apk repo: ctr-osk, ctr-mouse, xbridge, WiFi, kmods");
+				  "Boots to shell; run 'l3ds-desktop xfce|icewm' for GUI");
 	} else {
 		ui_draw_text_clip(top, 22, 161, 356, L3DS_FONT_SM, COL_EMERALD_LT,
 				  "Works completely offline (bundled inside this CIA).");
@@ -846,28 +839,36 @@ void l3ds_ui_render_distro_picker(const L3dsAppState *app, int selected,
 
 	for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
 		const L3dsDistroInfo *opt = l3ds_distro_info((L3dsDistroId)i);
-		int ry = 28 + i * 36;
+		int ry = 34 + i * 58;
 		bool sel = (i == selected);
 		bool active = ((int)app->settings.distro == i);
 
-		ui_fill_round_rect(bot, 10, ry, 300, 32, 5,
+		ui_fill_round_rect(bot, 10, ry, 300, 50, 5,
 				   sel ? COL_ROW_SEL : COL_CARD,
 				   sel ? COL_ROW_SEL_BDR : COL_BORDER);
 		if (sel)
-			ui_fill_rect(bot, 11, ry + 5, 3, 22, COL_SKY);
+			ui_fill_rect(bot, 11, ry + 6, 3, 38, COL_SKY);
 
-		ui_draw_text_clip(bot, 20, ry + 4, 182, L3DS_FONT_MD,
+		ui_draw_text_clip(bot, 20, ry + 6, 182, L3DS_FONT_MD,
 				  sel ? COL_TEXT : COL_TEXT_SUB, opt->name);
-		ui_draw_text_clip(bot, 20, ry + 18, 200, L3DS_FONT_SM,
-				  COL_TEXT_MUTED, opt->hw_support);
+		ui_draw_text_clip(bot, 20, ry + 22, 282, L3DS_FONT_SM,
+				  COL_TEXT_SUB,
+				  opt->needs_network ? "Shell + apk + OpenRC (optional GUI via l3ds-desktop)"
+						     : "Built-in offline initramfs + squashfs desktop");
+		char meta[64];
+		snprintf(meta, sizeof(meta), "%s  |  %s", opt->hw_support, opt->sd_req_label);
+		ui_draw_text_clip(bot, 20, ry + 35, 282, L3DS_FONT_SM,
+				  COL_TEXT_MUTED, meta);
 
 		const char *rb = active ? "ACTIVE" : opt->dl_req_label;
 		L3dsColor rfg = active ? COL_EMERALD_LT
 				       : (opt->needs_network ? COL_SKY : COL_EMERALD_LT);
 		int rw = ui_text_width(L3DS_FONT_SM, rb);
 		if (rw > 94) rw = 94;
-		ui_draw_text_clip(bot, 302 - rw, ry + 10, 94, L3DS_FONT_SM, rfg, rb);
+		ui_draw_text_clip(bot, 302 - rw, ry + 8, 94, L3DS_FONT_SM, rfg, rb);
 	}
+	ui_draw_text_clip(bot, 14, 155, 294, L3DS_FONT_SM, COL_TEXT_MUTED,
+			  "Tip: install IceWM or XFCE inside Alpine via WiFi.");
 
 	/* Action buttons along bottom */
 	L3dsRect btn_ok = { 10, 178, 152, 34 };
@@ -1323,13 +1324,8 @@ static bool run_alpine_download_ui(L3dsAppState *app, L3dsDistroId id, bool clea
 	l3ds_app_refresh_status(app);
 
 	if (st == L3DS_DL_OK) {
-		app->settings.distro = id;
-		if (id == L3DS_DISTRO_ALPINE_ICEWM && app->is_new3ds)
-			app->settings.ui_mode = L3DS_UI_ICEWM;
-		else if (id == L3DS_DISTRO_ALPINE_XFCE && app->is_new3ds)
-			app->settings.ui_mode = L3DS_UI_XFCE;
-		else if (id == L3DS_DISTRO_ALPINE_CONSOLE)
-			app->settings.ui_mode = L3DS_UI_CONSOLE;
+		app->settings.distro = L3DS_DISTRO_ALPINE;
+		app->settings.ui_mode = L3DS_UI_CONSOLE;
 
 		char serr[160] = {0};
 		(void)l3ds_app_apply_all(app, false, serr, sizeof(serr));
@@ -1339,9 +1335,9 @@ static bool run_alpine_download_ui(L3dsAppState *app, L3dsDistroId id, bool clea
 				   "All Alpine armhf files were downloaded over HTTPS and\n"
 				   "passed TLS, SHA-256, and Alpine RSA signature checks.\n\n"
 				   "Next step: power off, hold START + POWER, and choose\n"
-				   "'linux3ds_enhanced'. Linux will create the ext4 image\n"
-				   "(/linux/alpine/rootfs.img) and boot into Alpine.\n"
-				   "(Nothing is repartitioned; NAND is untouched.)",
+				   "'linux3ds_enhanced'. Linux will build the ext4 image\n"
+				   "(/linux/alpine/rootfs.img) and boot to a shell login.\n"
+				   "Want a desktop later? Run: l3ds-desktop xfce (or icewm)",
 				   COL_EMERALD_LT);
 		return true;
 	}
@@ -1402,7 +1398,7 @@ void l3ds_ui_pick_distro(L3dsAppState *app, bool first_run)
 			touchPosition tp;
 			hidTouchRead(&tp);
 			for (int i = 0; i < L3DS_DISTRO_COUNT; i++) {
-				L3dsRect rr = { 10, 28 + i * 36, 300, 32 };
+				L3dsRect rr = { 10, 34 + i * 58, 300, 50 };
 				if (l3ds_rect_hit(rr, tp.px, tp.py)) {
 					selected = i;
 					dirty = true;
@@ -1418,7 +1414,6 @@ void l3ds_ui_pick_distro(L3dsAppState *app, bool first_run)
 		}
 
 		L3dsDistroId chosen = (L3dsDistroId)selected;
-		const L3dsDistroInfo *di = l3ds_distro_info(chosen);
 
 		if (trigger_aux && l3ds_distro_is_alpine(chosen)) {
 			if (app->alpine.img_installed) {
@@ -1450,21 +1445,6 @@ void l3ds_ui_pick_distro(L3dsAppState *app, bool first_run)
 				(void)l3ds_app_apply_all(app, false, serr, sizeof(serr));
 				set_toast(app, COL_EMERALD_LT, "Using Minimal (Buildroot, offline).");
 				return;
-			}
-			if (di->n3ds_only_desktop && !app->is_new3ds) {
-				int ok_o3ds = show_choice_modal(
-					app, "Old 3DS RAM Warning (128 MB)",
-					"Alpine IceWM/XFCE desktop needs 256 MB (New 3DS).\n"
-					"On Old 3DS, Alpine will still boot to the text console\n"
-					"with apk, WiFi, SSH, and touch keyboard.\n\n"
-					"Tip: pick 'Alpine Linux (Console)' for a ~9 MB download.",
-					COL_AMBER,
-					"Download Anyway  (A)", COL_AMBER_BG,
-					NULL, 0);
-				if (ok_o3ds != 1) {
-					dirty = true;
-					continue;
-				}
 			}
 			if (app->alpine.img_installed) {
 				int ch = show_choice_modal(

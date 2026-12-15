@@ -105,8 +105,8 @@ L3dsDlStatus l3ds_dl_file_with_transport(const L3dsNetTransport *tr,
  *   1. Checks SD free space (estimated, then exact after solving deps)
  *   2. Downloads latest-releases.yaml -> parses minirootfs filename/size/sha256
  *   3. Downloads & SHA-256 verifies minirootfs tarball (with resume)
- *   4. Downloads & RSA-verifies main (and community if needed) APKINDEX.tar.gz
- *   5. Solves package closure from signed APKINDEXes
+ *   4. Downloads & RSA-verifies main APKINDEX.tar.gz
+ *   5. Solves base package closure from signed main APKINDEX
  *   6. Downloads every .apk (skipping already-verified files, resuming partials),
  *      verifying RSA signature + APKINDEX C: hash + datahash + full SHA-256
  *   7. Atomically writes stage/SHA256SUMS and stage/install.conf

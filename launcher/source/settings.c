@@ -105,22 +105,10 @@ static void parse_kv_file(const char *path, bool is_config_txt, L3dsSettings *s)
 		} else if (strcasecmp(k, "apply_proxy") == 0) {
 			s->apply_proxy = (atoi(v) != 0);
 		} else if (strcasecmp(k, "distro") == 0) {
-			if (!is_config_txt) {
-				s->distro = l3ds_distro_parse(v);
-			} else if (strcasecmp(v, "alpine") == 0 && !l3ds_distro_is_alpine(s->distro)) {
-				s->distro = L3DS_DISTRO_ALPINE_CONSOLE;
-			} else if (strcasecmp(v, "minimal") == 0) {
-				s->distro = L3DS_DISTRO_MINIMAL;
-			}
+			s->distro = l3ds_distro_parse(v);
 		} else if (is_config_txt && strcasecmp(k, "ALPINE_PROFILE") == 0) {
-			if (l3ds_distro_is_alpine(s->distro)) {
-				if (strcasecmp(v, "icewm") == 0)
-					s->distro = L3DS_DISTRO_ALPINE_ICEWM;
-				else if (strcasecmp(v, "xfce") == 0)
-					s->distro = L3DS_DISTRO_ALPINE_XFCE;
-				else
-					s->distro = L3DS_DISTRO_ALPINE_CONSOLE;
-			}
+			/* Legacy key from older builds: safely ignored; Alpine always
+			 * boots to shell and installs desktops via l3ds-desktop. */
 		} else if (strcasecmp(k, "boot_mode") == 0) {
 			s->boot_mode = (strcasecmp(v, "shell") == 0 || atoi(v) == 1)
 					       ? L3DS_BOOT_SHELL_ONLY
@@ -277,7 +265,6 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"\n"
 		"# Root filesystem distro: minimal (built-in initramfs, offline) or alpine (ext4 image)\n"
 		"DISTRO=%s\n"
-		"ALPINE_PROFILE=%s\n"
 		"ALPINE_IMG=%s\n"
 		"\n"
 		"# Run the WiFi test automatically at boot (1) or boot straight to shell (0)\n"
@@ -317,7 +304,6 @@ int l3ds_settings_export_config_txt(const L3dsSettings *s,
 		"# Optional password for ssh root@<ip> (do not use '#')\n"
 		"ROOT_PASSWORD=%s\n",
 		di->config_distro,
-		di->alpine_profile[0] ? di->alpine_profile : "console",
 		L3DS_ALPINE_IMG_REL,
 		s->boot_mode == L3DS_BOOT_AUTO_WIFI ? 1 : 0,
 		s->shell_wifi ? 1 : 0,
