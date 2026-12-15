@@ -101,6 +101,9 @@ do_up() {
 		ip4=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\).*/\1/p' | head -n1)
 		if [ "$st" = "COMPLETED" ] && [ -n "$ip4" ]; then
 			ssid=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p' | head -n1)
+			if [ -x /usr/sbin/l3ds-clock ] && ! grep -q '^status=ok' "$STATE/ntp_status" 2>/dev/null; then
+				/usr/sbin/l3ds-clock ntp --bg
+			fi
 			msg "wlan0: already connected to ${ssid:-?} ($ip4)"
 			return 0
 		fi
@@ -251,6 +254,9 @@ do_up() {
 			/etc/init.d/S40ssh start >> "$LOGDIR/wifi.log" 2>&1 || true
 		fi
 	fi
+
+	# Sync system clock over NTP in the background (non-blocking; honors NTP_ENABLE).
+	[ -x /usr/sbin/l3ds-clock ] && /usr/sbin/l3ds-clock ntp --bg
 
 	dns_list=$(sed -n 's/^[[:space:]]*nameserver[[:space:]]\+//p' /etc/resolv.conf 2>/dev/null | tr '\n' ' ' | sed 's/ $//')
 	msg "wlan0: connected to ${conn_ssid:-?}, ip ${ip4:-none}, dns ${dns_list:-none}"

@@ -73,11 +73,18 @@ start() {
 	fi
 	if ! grep -q " $SD " /proc/mounts 2>/dev/null; then
 		ewarn "SD card not mounted at $SD - logging to RAM only"
+		[ -x /usr/sbin/l3ds-clock ] && /usr/sbin/l3ds-clock boot >/dev/null 2>&1 || true
 		eend 0
 		return 0
 	fi
 
 	cleanup_temp_agb_firm
+
+	# Adjust system clock from Horizon's read-only /linux/clock.txt & apply TIMEZONE
+	# before creating the boot log directory (never writes back to /dev/rtc0).
+	if [ -x /usr/sbin/l3ds-clock ]; then
+		L3DS_CLOCK_LOG="$STATE/clock.log" /usr/sbin/l3ds-clock boot >/dev/null 2>&1 || true
+	fi
 
 	ll=$(cfg LOG_LEVEL 6 | tr -dc 0-7 | cut -c1)
 	[ -n "$ll" ] && echo "$ll" > /proc/sys/kernel/printk 2>/dev/null
@@ -94,6 +101,7 @@ start() {
 	mkdir -p "$dir"
 	echo "$dir" > "$STATE/logdir"
 	echo "$dir" > "$SDL/logs/latest.txt"
+	[ -f "$STATE/clock.log" ] && cp "$STATE/clock.log" "$dir/clock.log" 2>/dev/null || true
 	{
 		echo "boot=chainload"
 		echo "distro=alpine"

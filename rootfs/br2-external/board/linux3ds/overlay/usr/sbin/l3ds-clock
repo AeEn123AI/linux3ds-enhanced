@@ -1,0 +1,622 @@
+#!/bin/sh
+# linux3ds-enhanced: 3DS system clock, timezone, and NTP helper.
+#
+# Why this exists:
+#   Linux's 3dsmcu-rtc driver reads raw hardware MCU RTC registers (0x30..0x36).
+#   Horizon OS does not rewrite those raw registers when the user adjusts the
+#   clock in System Settings (e.g., BST <-> GMT); instead Horizon stores a
+#   signed User Time Offset in CFG savegame block 0x00030001. The launcher
+#   reads osGetTime() and block 0x00030001 strictly read-only and saves them
+#   to /mnt/sd/linux/clock.txt.
+#
+# Safety:
+#   NEVER writes back to /dev/rtc0 (no hwclock -w). Modifying the raw MCU RTC
+#   would desync Horizon OS and trip 3DS game anti-time-travel checks.
+#   Linux always keeps the kernel clock in UTC internally; display timezone is
+#   configured via TZ (/run/linux3ds/tz.env, /etc/linux3ds-tz, TIMEZONE= in
+#   /mnt/sd/linux/config.txt).
+#
+# Usage:
+#   l3ds-clock [status]              Show UTC/local time, TZ, Horizon offset, NTP
+#   l3ds-clock boot                  Early-boot clock & TZ setup (idempotent)
+#   l3ds-clock ntp [--bg] [--force]  Sync clock over NTP (busybox ntpd)
+#   l3ds-clock tz [show|list|reset|<TZ>]  Show or set timezone
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+SD="${L3DS_SD:-/mnt/sd}"
+SDL="$SD/linux"
+STATE="${L3DS_STATE:-/run/linux3ds}"
+ETC_TZ="${L3DS_ETC_TZ:-/etc/linux3ds-tz}"
+LOCALTIME="${L3DS_LOCALTIME:-/etc/localtime}"
+ZONEINFO="${L3DS_ZONEINFO:-/usr/share/zoneinfo}"
+CLOCK_FILE="${L3DS_CLOCK_FILE:-$SDL/clock.txt}"
+DRY_RUN="${L3DS_DRY_RUN:-0}"
+FAKE_NOW="${L3DS_FAKE_NOW:-}"
+
+mkdir -p "$STATE" 2>/dev/null || true
+
+if [ -n "${L3DS_CLOCK_LOG:-}" ]; then
+	CLOG="$L3DS_CLOCK_LOG"
+elif [ -f "$STATE/logdir" ]; then
+	_ld=$(cat "$STATE/logdir" 2>/dev/null || true)
+	if [ -n "$_ld" ] && [ -d "$_ld" ]; then
+		CLOG="$_ld/clock.log"
+	else
+		CLOG="$STATE/clock.log"
+	fi
+else
+	CLOG="$STATE/clock.log"
+fi
+
+clog() {
+	_up=$(cut -d' ' -f1 /proc/uptime 2>/dev/null || echo "0")
+	echo "[$_up] clock: $*" >> "$CLOG" 2>/dev/null || true
+}
+
+kv_read() {
+	_file=$1 _key=$2 _def=$3 _v=""
+	if [ -f "$_file" ]; then
+		_v=$(tr -d '\r' < "$_file" | sed -n "s/^[[:space:]]*$_key[[:space:]]*=[[:space:]]*//p" | tail -n1)
+		_v=${_v%%#*}
+		_v=$(printf '%s' "$_v" | sed 's/[[:space:]]*$//')
+		_v=${_v%\"}; _v=${_v#\"}
+	fi
+	printf '%s' "${_v:-$_def}"
+}
+
+now_epoch() {
+	if [ -n "$FAKE_NOW" ]; then
+		printf '%s' "$FAKE_NOW"
+	else
+		date -u +%s
+	fi
+}
+
+sanitize_tz() {
+	_raw=$(printf '%s' "${1:-}" | tr -d '\r\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+	_clean=$(printf '%s' "$_raw" | tr -cd 'A-Za-z0-9_+:/.,-')
+	case "$_clean" in
+		""|/*|*..*) printf 'UTC' ;;
+		*) printf '%s' "$_clean" ;;
+	esac
+}
+
+# Map friendly timezone names/aliases to IANA (if tzdata is installed) or POSIX TZ
+# strings (supported natively by musl on both Buildroot and Alpine without tzdata).
+resolve_tz() {
+	_in=$(sanitize_tz "${1:-UTC}")
+	_lc=$(printf '%s' "$_in" | tr 'A-Z' 'a-z')
+
+	_pick() {
+		_iana=$1 _posix=$2
+		if [ -n "$_iana" ] && [ -f "$ZONEINFO/$_iana" ]; then
+			printf '%s' "$_iana"
+		else
+			printf '%s' "$_posix"
+		fi
+	}
+
+	case "$_lc" in
+		""|utc|gmt|etc/utc|etc/gmt)
+			printf 'UTC'
+			;;
+		uk|gb|london|europe/london|gmt/bst)
+			_pick "Europe/London" "GMT0BST,M3.5.0/1,M10.5.0"
+			;;
+		ie|dublin|europe/dublin)
+			_pick "Europe/Dublin" "IST-1GMT0,M10.5.0,M3.5.0/1"
+			;;
+		cet|europe/berlin|europe/paris|europe/madrid|europe/rome|europe/amsterdam|europe/brussels|europe/vienna|europe/zurich|europe/stockholm|europe/warsaw)
+			case "$_in" in
+				*/*) _pick "$_in" "CET-1CEST,M3.5.0,M10.5.0/3" ;;
+				*)   _pick "" "CET-1CEST,M3.5.0,M10.5.0/3" ;;
+			esac
+			;;
+		eet|europe/athens|europe/helsinki|europe/bucharest)
+			case "$_in" in
+				*/*) _pick "$_in" "EET-2EEST,M3.5.0/3,M10.5.0/4" ;;
+				*)   _pick "" "EET-2EEST,M3.5.0/3,M10.5.0/4" ;;
+			esac
+			;;
+		us/eastern|america/new_york|america/toronto|est|est5edt)
+			case "$_in" in
+				America/*) _pick "$_in" "EST5EDT,M3.2.0,M11.1.0" ;;
+				*)         _pick "America/New_York" "EST5EDT,M3.2.0,M11.1.0" ;;
+			esac
+			;;
+		us/central|america/chicago|cst|cst6cdt)
+			_pick "America/Chicago" "CST6CDT,M3.2.0,M11.1.0"
+			;;
+		us/mountain|america/denver|mst|mst7mdt)
+			_pick "America/Denver" "MST7MDT,M3.2.0,M11.1.0"
+			;;
+		us/pacific|america/los_angeles|america/vancouver|pst|pst8pdt)
+			case "$_in" in
+				America/*) _pick "$_in" "PST8PDT,M3.2.0,M11.1.0" ;;
+				*)         _pick "America/Los_Angeles" "PST8PDT,M3.2.0,M11.1.0" ;;
+			esac
+			;;
+		japan|asia/tokyo|jst)
+			_pick "Asia/Tokyo" "JST-9"
+			;;
+		china|asia/shanghai|asia/hong_kong|asia/singapore)
+			case "$_in" in
+				Asia/*) _pick "$_in" "CST-8" ;;
+				*)      _pick "Asia/Shanghai" "CST-8" ;;
+			esac
+			;;
+		korea|asia/seoul|kst)
+			_pick "Asia/Seoul" "KST-9"
+			;;
+		india|asia/kolkata|ist)
+			_pick "Asia/Kolkata" "IST-5:30"
+			;;
+		australia/sydney|australia/melbourne|aest)
+			case "$_in" in
+				Australia/*) _pick "$_in" "AEST-10AEDT,M10.1.0,M4.1.0/3" ;;
+				*)           _pick "Australia/Sydney" "AEST-10AEDT,M10.1.0,M4.1.0/3" ;;
+			esac
+			;;
+		nz|pacific/auckland|nzst)
+			_pick "Pacific/Auckland" "NZST-12NZDT,M9.5.0,M4.1.0/3"
+			;;
+		*)
+			case "$_in" in
+				*/*)
+					if [ -f "$ZONEINFO/$_in" ]; then
+						printf '%s' "$_in"
+					else
+						printf 'UTC'
+					fi
+					;;
+				*)
+					printf '%s' "$_in"
+					;;
+			esac
+			;;
+	esac
+}
+
+read_configured_tz() {
+	TZ_SOURCE="default"
+	TZ_RAW="UTC"
+	if [ -r "$ETC_TZ" ]; then
+		_t=$(tr -d '\r\n' < "$ETC_TZ" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+		if [ -n "$_t" ]; then
+			TZ_RAW="$_t"
+			TZ_SOURCE="$ETC_TZ"
+		fi
+	fi
+	if [ "$TZ_SOURCE" = "default" ] && [ -f "$SDL/config.txt" ]; then
+		_t=$(kv_read "$SDL/config.txt" TIMEZONE "")
+		if [ -n "$_t" ]; then
+			TZ_RAW="$_t"
+			TZ_SOURCE="$SDL/config.txt"
+		fi
+	fi
+	ACTIVE_TZ=$(resolve_tz "$TZ_RAW")
+}
+
+apply_tz_runtime() {
+	_tz=$1
+	_esc=$(printf '%s' "$_tz" | sed "s/'/'\\\\''/g")
+	printf "export TZ='%s'\n" "$_esc" > "$STATE/tz.env" 2>/dev/null || true
+	if [ "$DRY_RUN" != "1" ]; then
+		if [ -f "$ZONEINFO/$_tz" ]; then
+			ln -sf "$ZONEINFO/$_tz" "$LOCALTIME" 2>/dev/null || true
+		elif [ -L "$LOCALTIME" ]; then
+			rm -f "$LOCALTIME" 2>/dev/null || true
+		fi
+	fi
+	TZ="$_tz"
+	export TZ
+}
+
+# Convert Horizon wall-clock timestamp (represented as epoch-if-UTC) into true
+# UTC epoch under the configured timezone. When TZ is UTC, this is identity.
+wall_epoch_to_utc() {
+	_w=$1 _tz=$2
+	case "$_tz" in
+		""|UTC|GMT|UTC0|GMT0)
+			printf '%s' "$_w"
+			return 0
+			;;
+	esac
+	_str=$(date -u -d "@$_w" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)
+	if [ -n "$_str" ]; then
+		_u=$(TZ="$_tz" date -d "$_str" '+%s' 2>/dev/null || true)
+		case "$_u" in
+			[0-9]*)
+				printf '%s' "$_u"
+				return 0
+				;;
+		esac
+	fi
+	printf '%s' "$_w"
+}
+
+is_uint() {
+	case "${1:-}" in
+		""|*[!0-9]*) return 1 ;;
+		*) return 0 ;;
+	esac
+}
+
+is_sint() {
+	case "${1:-}" in
+		"") return 1 ;;
+		-*)
+			_rest=${1#-}
+			is_uint "$_rest"
+			;;
+		*) is_uint "$1" ;;
+	esac
+}
+
+set_system_clock_utc() {
+	_ep=$1
+	if [ "$DRY_RUN" = "1" ]; then
+		clog "dry-run: would set system UTC clock to @$_ep ($(date -u -d "@$_ep" '+%Y-%m-%d %H:%M:%S UTC' 2>/dev/null || true))"
+		return 0
+	fi
+	# Never call hwclock -w; adjust Linux kernel system clock ONLY.
+	if date -u -s "@$_ep" >/dev/null 2>&1; then
+		return 0
+	fi
+	_fmt=$(date -u -d "@$_ep" '+%Y-%m-%d %H:%M:%S' 2>/dev/null || true)
+	if [ -n "$_fmt" ] && date -u -s "$_fmt" >/dev/null 2>&1; then
+		return 0
+	fi
+	return 1
+}
+
+do_boot() {
+	read_configured_tz
+	apply_tz_runtime "$ACTIVE_TZ"
+	clog "boot: tz=$ACTIVE_TZ (raw=$TZ_RAW source=$TZ_SOURCE)"
+
+	if [ -f "$STATE/clock_boot_applied" ]; then
+		clog "boot: already applied this boot; skipping offset step"
+		return 0
+	fi
+
+	cur=$(now_epoch)
+	if ! is_uint "$cur"; then
+		clog "boot: unable to read current epoch"
+		return 0
+	fi
+
+	if [ ! -f "$CLOCK_FILE" ]; then
+		clog "boot: no $CLOCK_FILE (keeping kernel RTC epoch=$cur; NTP will sync on WiFi)"
+		return 0
+	fi
+
+	h_ep=$(kv_read "$CLOCK_FILE" HORIZON_EPOCH 0)
+	off_s=$(kv_read "$CLOCK_FILE" RTC_OFFSET_SEC 0)
+	off_ok=$(kv_read "$CLOCK_FILE" RTC_OFFSET_VALID 0)
+
+	is_uint "$h_ep" || h_ep=0
+	is_sint "$off_s" || { off_s=0; off_ok=0; }
+
+	# Sanity bounds: year 2000 .. year 2100; |offset| <= 100 years.
+	MIN_EP=946684800
+	MAX_EP=4102444800
+	MAX_OFF=3155760000
+
+	off_abs=${off_s#-}
+	if [ "$off_abs" -gt "$MAX_OFF" ] 2>/dev/null; then
+		clog "boot: ignoring out-of-range RTC_OFFSET_SEC=$off_s"
+		off_s=0
+		off_ok=0
+	fi
+
+	h_utc=0
+	if [ "$h_ep" -ge "$MIN_EP" ] 2>/dev/null && [ "$h_ep" -le "$MAX_EP" ] 2>/dev/null; then
+		h_utc=$(wall_epoch_to_utc "$h_ep" "$ACTIVE_TZ")
+	fi
+
+	target="$cur"
+	reason="unchanged"
+
+	if [ "$off_ok" = "1" ] && [ "$cur" -ge "$MIN_EP" ] 2>/dev/null; then
+		wall=$((cur + off_s))
+		if [ "$wall" -ge "$MIN_EP" ] 2>/dev/null && [ "$wall" -le "$MAX_EP" ] 2>/dev/null; then
+			target=$(wall_epoch_to_utc "$wall" "$ACTIVE_TZ")
+			reason="rtc_offset(${off_s}s)"
+			# If raw MCU RTC lost power and fell >1 day behind Horizon's recorded
+			# time, clamp up to HORIZON_EPOCH so TLS certs validate before NTP.
+			if [ "$h_utc" -ge "$MIN_EP" ] 2>/dev/null && [ $((h_utc - target)) -gt 86400 ]; then
+				target="$h_utc"
+				reason="horizon_floor"
+			fi
+		elif [ "$h_utc" -ge "$MIN_EP" ] 2>/dev/null; then
+			target="$h_utc"
+			reason="horizon_fallback"
+		fi
+	elif [ "$h_utc" -ge "$MIN_EP" ] 2>/dev/null; then
+		if [ "$cur" -lt "$h_utc" ] 2>/dev/null; then
+			target="$h_utc"
+			reason="horizon_epoch"
+		fi
+	fi
+
+	applied=0
+	if [ "$target" != "$cur" ] && [ "$target" -ge "$MIN_EP" ] 2>/dev/null && [ "$target" -le "$MAX_EP" ] 2>/dev/null; then
+		if set_system_clock_utc "$target"; then
+			applied=1
+		else
+			clog "boot: failed setting system clock to @$target"
+		fi
+	fi
+
+	{
+		echo "before=$cur"
+		echo "after=$target"
+		echo "offset_sec=$off_s"
+		echo "offset_valid=$off_ok"
+		echo "horizon_epoch=$h_ep"
+		echo "tz=$ACTIVE_TZ"
+		echo "reason=$reason"
+		echo "applied=$applied"
+	} > "$STATE/clock_boot_applied" 2>/dev/null || true
+
+	clog "boot: before=$cur after=$target delta=$((target - cur))s reason=$reason applied=$applied"
+	return 0
+}
+
+find_ntpd() {
+	if command -v ntpd >/dev/null 2>&1; then
+		printf 'ntpd'
+		return 0
+	fi
+	if command -v busybox >/dev/null 2>&1 && busybox --list 2>/dev/null | grep -qx 'ntpd'; then
+		printf 'busybox ntpd'
+		return 0
+	fi
+	return 1
+}
+
+do_ntp() {
+	bg=0
+	force=0
+	while [ $# -gt 0 ]; do
+		case "$1" in
+			--bg)    bg=1 ;;
+			--force) force=1 ;;
+		esac
+		shift
+	done
+
+	if [ "$bg" = 1 ]; then
+		if [ "$force" = 1 ]; then
+			"$0" ntp --force < /dev/null >/dev/null 2>&1 &
+		else
+			"$0" ntp < /dev/null >/dev/null 2>&1 &
+		fi
+		return 0
+	fi
+
+	ntp_en=$(kv_read "$SDL/config.txt" NTP_ENABLE 1)
+	if [ "$force" != 1 ] && [ "$ntp_en" = "0" ]; then
+		clog "ntp: disabled (NTP_ENABLE=0)"
+		return 0
+	fi
+
+	NTPD_CMD=$(find_ntpd || true)
+	if [ -z "$NTPD_CMD" ]; then
+		clog "ntp: busybox ntpd applet not available"
+		[ -t 1 ] && echo "l3ds-clock: ntpd not available on this system" >&2
+		return 1
+	fi
+
+	LOCKDIR="$STATE/ntp.lock"
+	if ! mkdir "$LOCKDIR" 2>/dev/null; then
+		old=$(cat "$LOCKDIR/pid" 2>/dev/null | tr -dc 0-9)
+		if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+			clog "ntp: sync already running (pid $old)"
+			return 0
+		fi
+		rm -rf "$LOCKDIR"
+		mkdir "$LOCKDIR" 2>/dev/null || return 0
+	fi
+	echo $$ > "$LOCKDIR/pid"
+	trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
+
+	raw_servers=$(kv_read "$SDL/config.txt" NTP_SERVERS "pool.ntp.org time.cloudflare.com")
+	peer_args=""
+	cnt=0
+	for s in $raw_servers; do
+		clean=$(printf '%s' "$s" | tr -cd 'A-Za-z0-9._:-')
+		[ -n "$clean" ] && [ "$clean" = "$s" ] || continue
+		peer_args="$peer_args -p $clean"
+		cnt=$((cnt + 1))
+		[ "$cnt" -ge 4 ] && break
+	done
+	if [ -z "$peer_args" ]; then
+		peer_args="-p pool.ntp.org -p time.cloudflare.com"
+	fi
+
+	before=$(now_epoch)
+	clog "ntp: syncing ($NTPD_CMD -n -q $peer_args)"
+	[ -t 1 ] && echo "Syncing clock via NTP ($raw_servers)..."
+
+	rc=0
+	if [ "$DRY_RUN" = "1" ]; then
+		clog "ntp: dry-run ($NTPD_CMD -n -q $peer_args)"
+	elif command -v timeout >/dev/null 2>&1; then
+		# shellcheck disable=SC2086
+		timeout 25 $NTPD_CMD -n -q $peer_args >> "$CLOG" 2>&1 || rc=$?
+	else
+		# shellcheck disable=SC2086
+		$NTPD_CMD -n -q $peer_args >> "$CLOG" 2>&1 || rc=$?
+	fi
+
+	after=$(now_epoch)
+	delta=$((after - before))
+	if [ "$rc" = 0 ]; then
+		{
+			echo "status=ok"
+			echo "epoch=$after"
+			echo "delta=$delta"
+		} > "$STATE/ntp_status" 2>/dev/null || true
+		clog "ntp: synced ok (before=$before after=$after delta=${delta}s)"
+		[ -t 1 ] && echo "NTP synced (delta ${delta}s): $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+	else
+		{
+			echo "status=failed"
+			echo "epoch=$after"
+			echo "rc=$rc"
+		} > "$STATE/ntp_status" 2>/dev/null || true
+		clog "ntp: sync failed (rc=$rc)"
+		[ -t 1 ] && echo "NTP sync failed (rc=$rc). Check WiFi with: wifi status" >&2
+	fi
+
+	rm -rf "$LOCKDIR"
+	trap - EXIT INT TERM
+	return "$rc"
+}
+
+update_kv_file() {
+	_f=$1 _k=$2 _v=$3
+	[ -f "$_f" ] && [ -w "$_f" ] || return 0
+	_tmp="${_f}.tz.tmp"
+	if grep -qE "^[[:space:]]*$_k=" "$_f" 2>/dev/null; then
+		awk -v k="$_k" -v v="$_v" '
+			$0 ~ "^[[:space:]]*" k "=" { print k "=" v; next }
+			{ print }
+		' "$_f" > "$_tmp" 2>/dev/null && mv -f "$_tmp" "$_f" 2>/dev/null || rm -f "$_tmp"
+	else
+		printf '\n%s=%s\n' "$_k" "$_v" >> "$_f" 2>/dev/null || true
+	fi
+}
+
+do_tz() {
+	sub="${1:-show}"
+	case "$sub" in
+		show)
+			read_configured_tz
+			apply_tz_runtime "$ACTIVE_TZ"
+			echo "Timezone : $ACTIVE_TZ (raw: $TZ_RAW, source: $TZ_SOURCE)"
+			echo "Local    : $(TZ="$ACTIVE_TZ" date '+%Y-%m-%d %H:%M:%S %Z (%z)')"
+			echo "UTC      : $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+			;;
+		list)
+			cat <<'EOF'
+Built-in timezone aliases (work offline without tzdata):
+  UTC               Coordinated Universal Time (default)
+  UK                Europe/London  (GMT0BST,M3.5.0/1,M10.5.0)
+  IE                Europe/Dublin  (IST-1GMT0,M10.5.0,M3.5.0/1)
+  CET               Central Europe (CET-1CEST,M3.5.0,M10.5.0/3)
+  EET               Eastern Europe (EET-2EEST,M3.5.0/3,M10.5.0/4)
+  US/Eastern        America/New_York    (EST5EDT,M3.2.0,M11.1.0)
+  US/Central        America/Chicago     (CST6CDT,M3.2.0,M11.1.0)
+  US/Mountain       America/Denver      (MST7MDT,M3.2.0,M11.1.0)
+  US/Pacific        America/Los_Angeles (PST8PDT,M3.2.0,M11.1.0)
+  Japan             Asia/Tokyo          (JST-9)
+  China             Asia/Shanghai       (CST-8)
+  Korea             Asia/Seoul          (KST-9)
+  India             Asia/Kolkata        (IST-5:30)
+  Australia/Sydney  Australia/Sydney    (AEST-10AEDT,M10.1.0,M4.1.0/3)
+  NZ                Pacific/Auckland    (NZST-12NZDT,M9.5.0,M4.1.0/3)
+
+You can also pass any POSIX TZ string (e.g. GMT0BST,M3.5.0/1,M10.5.0),
+or any IANA name (e.g. Europe/London) after 'apk add tzdata' on Alpine.
+Set with: l3ds-clock tz <name>
+EOF
+			;;
+		reset)
+			rm -f "$ETC_TZ" 2>/dev/null || true
+			update_kv_file "$SDL/config.txt" TIMEZONE UTC
+			update_kv_file "$SDL/launcher.ini" timezone UTC
+			apply_tz_runtime "UTC"
+			echo "Timezone reset to UTC."
+			echo "Local/UTC: $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+			echo "Run '. /run/linux3ds/tz.env' or open a new shell to apply in this session."
+			;;
+		set)
+			shift
+			[ $# -ge 1 ] || { echo "usage: l3ds-clock tz set <TZ>" >&2; exit 2; }
+			do_tz "$1"
+			;;
+		*)
+			raw=$(sanitize_tz "$sub")
+			resolved=$(resolve_tz "$raw")
+			case "$raw" in
+				*/*)
+					if [ "$resolved" = "UTC" ] && [ "$raw" != "Etc/UTC" ] && [ "$raw" != "Etc/GMT" ] && [ ! -f "$ZONEINFO/$raw" ]; then
+						echo "l3ds-clock: IANA timezone '$raw' is not installed." >&2
+						echo "  Either install tzdata ('apk add tzdata') or use a built-in alias / POSIX TZ string." >&2
+						echo "  Run 'l3ds-clock tz list' to see built-in aliases." >&2
+						exit 1
+					fi
+					;;
+			esac
+			# Persist inside Alpine ext4 rootfs (or custom L3DS_ETC_TZ) and on SD config.
+			if [ -f /etc/alpine-release ] || [ "$ETC_TZ" != "/etc/linux3ds-tz" ]; then
+				printf '%s\n' "$resolved" > "$ETC_TZ" 2>/dev/null || true
+			fi
+			update_kv_file "$SDL/config.txt" TIMEZONE "$resolved"
+			update_kv_file "$SDL/launcher.ini" timezone "$resolved"
+			apply_tz_runtime "$resolved"
+			clog "tz: set raw=$raw resolved=$resolved"
+			echo "Timezone set to: $resolved"
+			echo "Local    : $(TZ="$resolved" date '+%Y-%m-%d %H:%M:%S %Z (%z)')"
+			echo "UTC      : $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+			echo "Note: Linux keeps UTC internally. Run '. /run/linux3ds/tz.env' (or re-login) for this shell."
+			;;
+	esac
+}
+
+do_status() {
+	read_configured_tz
+	echo "UTC time : $(date -u '+%Y-%m-%d %H:%M:%S UTC')"
+	echo "Local    : $(TZ="$ACTIVE_TZ" date '+%Y-%m-%d %H:%M:%S %Z (%z)')"
+	echo "Timezone : $ACTIVE_TZ (source: $TZ_SOURCE)"
+	if [ -f "$CLOCK_FILE" ]; then
+		h_ep=$(kv_read "$CLOCK_FILE" HORIZON_EPOCH 0)
+		off_s=$(kv_read "$CLOCK_FILE" RTC_OFFSET_SEC 0)
+		off_ok=$(kv_read "$CLOCK_FILE" RTC_OFFSET_VALID 0)
+		echo "Horizon  : offset=${off_s}s (valid=${off_ok}) saved_epoch=${h_ep}"
+	else
+		echo "Horizon  : no $CLOCK_FILE (open launcher once to capture 3DS RTC offset)"
+	fi
+	if [ -f "$STATE/clock_boot_applied" ]; then
+		_r=$(kv_read "$STATE/clock_boot_applied" reason none)
+		_a=$(kv_read "$STATE/clock_boot_applied" applied 0)
+		echo "Boot adj : applied=${_a} reason=${_r}"
+	fi
+	ntp_en=$(kv_read "$SDL/config.txt" NTP_ENABLE 1)
+	if [ -f "$STATE/ntp_status" ]; then
+		_ns=$(kv_read "$STATE/ntp_status" status unknown)
+		_nd=$(kv_read "$STATE/ntp_status" delta 0)
+		echo "NTP      : enabled=${ntp_en} last=${_ns} (delta=${_nd}s)"
+	else
+		echo "NTP      : enabled=${ntp_en} (not synced yet; run 'l3ds-clock ntp')"
+	fi
+}
+
+cmd="${1:-status}"
+shift 2>/dev/null || true
+case "$cmd" in
+	boot)   do_boot "$@" ;;
+	ntp)    do_ntp "$@" ;;
+	tz)     do_tz "$@" ;;
+	status) do_status ;;
+	-h|--help|help)
+		cat <<'EOF'
+usage: l3ds-clock [status | boot | ntp [--bg] [--force] | tz [show|list|reset|<TZ>]]
+
+Linux keeps UTC internally and never writes to the raw 3DS hardware RTC.
+  status          Show UTC/local time, timezone, Horizon offset, and NTP status
+  ntp             Sync system clock with NTP (runs automatically when WiFi connects)
+  tz <TZ>         Set display timezone (default UTC; e.g. 'l3ds-clock tz uk')
+  tz list         Show built-in timezone aliases and POSIX TZ examples
+  tz reset        Reset display timezone to UTC
+EOF
+		;;
+	*)
+		echo "l3ds-clock: unknown command '$cmd' (try: l3ds-clock --help)" >&2
+		exit 2
+		;;
+esac

@@ -3,6 +3,7 @@ SD=/mnt/sd
 SDL=$SD/linux
 STATE=/run/linux3ds
 mkdir -p "$STATE"
+[ -r "$STATE/tz.env" ] && . "$STATE/tz.env"
 
 # Log dir of this boot (set by S05sd), falls back to RAM if no SD card.
 LOGDIR=$(cat "$STATE/logdir" 2>/dev/null || echo /run/linux3ds/nolog)

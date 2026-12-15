@@ -110,6 +110,7 @@ start() {
 	fi
 	if ! mount -t vfat -o rw,noatime,flush,utf8 $dev $SD 2>/tmp/sd-mount.err; then
 		echo "[3ds-wifi] could not mount the SD card - logging to RAM only" > /dev/console
+		[ -x /usr/sbin/l3ds-clock ] && /usr/sbin/l3ds-clock boot >/dev/null 2>&1 || true
 		if [ "$SEAMLESS" = 1 ]; then
 			[ -b $dev ] && echo 0x8F > $bt/stage 2>/dev/null
 			kmsg "S05sd: mount $dev failed: $(cat /tmp/sd-mount.err 2>/dev/null)"
@@ -128,6 +129,12 @@ start() {
 		kmsg "S05sd: SD card mounted"
 	fi
 	cleanup_temp_agb_firm
+
+	# Adjust system clock from Horizon's read-only /linux/clock.txt & apply TIMEZONE
+	# before creating the boot log directory (never writes back to /dev/rtc0).
+	if [ -x /usr/sbin/l3ds-clock ]; then
+		L3DS_CLOCK_LOG="$STATE/clock.log" /usr/sbin/l3ds-clock boot >/dev/null 2>&1 || true
+	fi
 
 	# Apply saved kernel console log level (default 6)
 	ll=$(cfg LOG_LEVEL 6 | tr -dc 0-7 | cut -c1)
@@ -149,6 +156,7 @@ start() {
 	mkdir -p $dir
 	echo $dir > $STATE/logdir
 	echo "$dir" > $SDL/logs/latest.txt
+	[ -f "$STATE/clock.log" ] && cp "$STATE/clock.log" "$dir/clock.log" 2>/dev/null || true
 	[ -n "$AGB_CLEANUP_MSG" ] && printf '%s' "$AGB_CLEANUP_MSG" > "$dir/agb_cleanup.log"
 	[ -f "$SDL/boot_trace.txt" ] && tr -s ' ' < "$SDL/boot_trace.txt" > "$dir/boot_trace.txt" 2>/dev/null
 	{

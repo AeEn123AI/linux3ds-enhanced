@@ -311,6 +311,9 @@ if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
 	run ip addr
 	run ip route
 	run cat /etc/resolv.conf
+	if [ -z "$finish" ] && [ -x /usr/sbin/l3ds-clock ]; then
+		/usr/sbin/l3ds-clock ntp --bg
+	fi
 fi
 
 if [ -z "$finish" ] && [ "$SCAN_ONLY" != 1 ]; then
